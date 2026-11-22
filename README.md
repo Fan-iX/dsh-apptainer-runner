@@ -68,8 +68,11 @@ plugin.
 | `requireApproval` | `false` | Ask a human before each run. |
 | `allowFakeroot` | `false` | Permit `fakeroot: true`. |
 | `apptainerPath` | `PATH` | Absolute path to the Apptainer binary. |
-| `timeoutMs` | `300000` | Wall-clock limit for one run. |
-| `maxOutputBytes` | `100000` | Character cap on captured output. |
+
+`apptainer_run` takes an optional per-call `timeoutMs`; omit it or pass 0 for no
+wall-clock limit. Large stdout/stderr keeps a bounded tail in the tool result and
+spills the complete stream to a file named in the result; redirect or pipe inside
+the command when you want a different output budget.
 
 ### Mount permissions
 

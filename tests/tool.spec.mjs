@@ -10,8 +10,8 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { validateJsonSchemaValue, valueSchemaSpecToJsonSchema } from '@deepseek-ai/dsh-tools'
@@ -154,7 +154,9 @@ const definition = (config = {}) => {
 const enforcedOutput = (config = {}) => valueSchemaSpecToJsonSchema(definition(config).output.schema)
 
 const value = (overrides = {}) => ({
-  exitCode: 0, stdout: '', stderr: '', workspace: WS, timedOut: false, truncated: false, ...overrides,
+  exitCode: 0, signal: null, stdout: '', stderr: '', workspace: WS,
+  timedOut: false, aborted: false, timeoutMs: 0,
+  truncated: false, stdoutTruncated: false, stderrTruncated: false, ...overrides,
 })
 
 test('the output schema accepts a killed run, which reports exitCode null', () => {
@@ -172,8 +174,8 @@ test('the output schema rejects a value the tool never returns', () => {
 
 test('the render explains a timeout once the value is accepted', () => {
   const tool = definition()
-  const text = tool.output.render({}, value({ exitCode: null, timedOut: true, stdout: '', stderr: '' }))[0].text
-  assert.match(text, /exceeded its time limit/)
+  const text = tool.output.render({}, value({ exitCode: null, timedOut: true, timeoutMs: 500 }))[0].text
+  assert.match(text, /timed out after 500ms/)
   assert.match(text, /exit code: null/)
 })
 
@@ -181,6 +183,11 @@ test('env is an open object, so the model cannot pass a bare string', () => {
   const env = definition().parameters.properties.env
   assert.equal(env.type, 'object')
   assert.equal(env.additionalProperties, true)
+})
+
+test('the tool advertises the per-call timeout', () => {
+  const timeout = definition().parameters.properties.timeoutMs
+  assert.equal(timeout.type, 'number')
 })
 
 // --- a real container, only when one is named -------------------------------
@@ -213,15 +220,60 @@ function probeSkip() {
  * Run one command through `execute` against a context that records approvals.
  * @returns the canonical value plus every `approval.request` call it made.
  */
-const execute = async (config, args, approvalOutcome = 'allowed-once') => {
+/** A minimal local subprocess service: Node spawn plus collect-mode readers. */
+const makeSubprocess = () => ({
+  spawn(spec) {
+    const child = spawn(spec.argv[0], spec.argv.slice(1), {
+      cwd: spec.cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      ...(spec.signal === undefined ? {} : { signal: spec.signal }),
+    })
+    const collect = (stream, mode) => {
+      const chunks = []
+      stream.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
+      return {
+        readFrom() {
+          const all = Buffer.concat(chunks)
+          const lossy = all.length > mode.maxBytes
+          let spillPath
+          if (lossy && mode.spill !== undefined && all.length <= mode.spill.maxBytes) {
+            spillPath = join(mkdtempSync(join(tmpdir(), 'spill-')), 'stream.log')
+            writeFileSync(spillPath, all)
+          }
+          return {
+            text: all.subarray(Math.max(0, all.length - mode.maxBytes)).toString('utf8'),
+            nextOffset: all.length,
+            lossy,
+            ...(spillPath === undefined ? {} : { spillPath }),
+          }
+        },
+      }
+    }
+    return {
+      collected: {
+        stdout: collect(child.stdout, spec.stdio.stdout),
+        stderr: collect(child.stderr, spec.stdio.stderr),
+      },
+      done: new Promise((resolve, reject) => {
+        child.on('error', (error) => { if (error.name !== 'AbortError') reject(error) })
+        child.on('close', (code, signal) => resolve({ exitCode: code, signal }))
+      }),
+      terminate: () => child.kill(),
+      waitForExit: async () => true,
+    }
+  },
+})
+
+const execute = async (config, args, approvalOutcome = 'allowed-once', cwd = WS) => {
   let registered
   const approvalCalls = []
   apply({
     tools: { register: (value) => { registered = value } },
     sandboxPolicy: { resolve: () => ({ workspaceRoot: WS }) },
     approval: { request: async (request) => { approvalCalls.push(request); return approvalOutcome } },
+    subprocess: makeSubprocess(),
   }, resolved(config))
-  const exec = { agent: { session: { header: { cwd: WS } } }, callId: 'test-call', signal: undefined }
+  const exec = { agent: { session: { header: { cwd } } }, callId: 'test-call', signal: undefined }
   return { value: await registered.execute(args, exec), approvalCalls }
 }
 
@@ -233,11 +285,82 @@ test('a real run reports exit 0 and satisfies the declared schema', { skip: cont
 })
 
 test('a timed-out run stays schema-valid instead of failing the call', { skip: containerSkip }, async () => {
-  const config = { timeoutMs: 500, allowImages: [IMAGE] }
-  const { value } = await execute(config, { image: IMAGE, command: 'sleep 30' })
+  const config = { allowImages: [IMAGE] }
+  const { value } = await execute(config, { image: IMAGE, command: 'sleep 30', timeoutMs: 500 })
+  assert.equal(value.timedOut, true)
+  assert.equal(value.timeoutMs, 500)
+  // Apptainer may translate the termination signal into 143 instead of dying
+  // by signal; both are valid exit facts for a timed-out run.
+  assert.ok(value.exitCode === null || value.exitCode === 143, `unexpected exit code ${String(value.exitCode)}`)
+  assert.deepEqual(validateJsonSchemaValue(enforcedOutput(config), value, 'value'), [], 'the timeout report must survive validation')
+})
+
+test('a zero timeout runs a real container without a wall-clock limit', { skip: containerSkip }, async () => {
+  const config = { allowImages: [IMAGE] }
+  const { value } = await execute(config, { image: IMAGE, command: 'sleep 2; echo long done', timeoutMs: 0 })
+  assert.equal(value.timedOut, false)
+  assert.equal(value.exitCode, 0)
+  assert.match(value.stdout, /long done/)
+  assert.deepEqual(validateJsonSchemaValue(enforcedOutput(config), value, 'value'), [])
+})
+
+/** A fake apptainer that sleeps, so the timeout paths need no container. */
+const fakeApptainer = (work, seconds) => {
+  const bin = join(work, 'fake-apptainer')
+  writeFileSync(bin, `#!/bin/sh\nsleep ${seconds}\necho finished\n`)
+  chmodSync(bin, 0o755)
+  return bin
+}
+
+test('timeoutMs: 0 lets a long run finish', async () => {
+  const work = dir()
+  const apptainer = fakeApptainer(work, 2)
+  const image = join(work, 'fake.sif')
+  writeFileSync(image, '')
+  const { value } = await execute(
+    { apptainerPath: apptainer, allowImages: [image] },
+    { image, command: 'ignored', timeoutMs: 0 },
+    'allowed-once',
+    work,
+  )
+  assert.equal(value.timedOut, false)
+  assert.equal(value.exitCode, 0)
+  assert.match(value.stdout, /finished/)
+})
+
+test('a positive timeoutMs still caps a long run', async () => {
+  const work = dir()
+  const apptainer = fakeApptainer(work, 2)
+  const image = join(work, 'fake.sif')
+  writeFileSync(image, '')
+  const { value } = await execute(
+    { apptainerPath: apptainer, allowImages: [image] },
+    { image, command: 'ignored', timeoutMs: 200 },
+    'allowed-once',
+    work,
+  )
   assert.equal(value.timedOut, true)
   assert.equal(value.exitCode, null)
-  assert.deepEqual(validateJsonSchemaValue(enforcedOutput(config), value, 'value'), [], 'the timeout report must survive validation')
+})
+
+test('large output keeps a tail and names the full-stream spill file', async () => {
+  const work = dir()
+  const apptainer = join(work, 'fake-apptainer')
+  writeFileSync(apptainer, '#!/bin/sh\nyes x | head -c 200000\n')
+  chmodSync(apptainer, 0o755)
+  const image = join(work, 'fake.sif')
+  writeFileSync(image, '')
+  const { value } = await execute(
+    { apptainerPath: apptainer, allowImages: [image] },
+    { image, command: 'ignored' },
+    'allowed-once',
+    work,
+  )
+  assert.equal(value.stdoutTruncated, true)
+  assert.ok(value.stdoutSpillPath, 'the full stream must be recoverable')
+  assert.equal(readFileSync(value.stdoutSpillPath).length, 200_000)
+  const rendered = definition({ apptainerPath: apptainer, allowImages: [image] }).output.render({}, value)[0].text
+  assert.match(rendered, /\[output truncated; full output: /)
 })
 
 test('a run needs no approval by default', { skip: containerSkip }, async () => {
@@ -283,7 +406,7 @@ const fieldNode = (name) => {
 }
 
 test('every field the settings page edits is volatile', () => {
-  for (const name of ['apptainerPath', 'allowImages', 'requireApproval', 'allowFakeroot', 'timeoutMs', 'maxOutputBytes', 'permissions']) {
+  for (const name of ['apptainerPath', 'allowImages', 'requireApproval', 'allowFakeroot', 'permissions']) {
     assert.equal(fieldNode(name).meta?.volatile, true, `${name} must be volatile or the namespace is never served`)
   }
 })

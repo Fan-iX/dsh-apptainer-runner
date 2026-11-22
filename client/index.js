@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
 
     /** The editable fields, in the order the page renders them. */
     var FIELD_NAMES = [
-      'apptainerPath', 'allowImages', 'timeoutMs', 'maxOutputBytes',
+      'apptainerPath', 'allowImages',
       'requireApproval', 'allowFakeroot', 'permissions',
     ]
 
@@ -48,10 +48,6 @@ window.__ModuleLoader__.load({
       apptainerPathHint: 'Absolute path to the apptainer or singularity binary. Leave blank to resolve it from PATH.',
       allowImages: 'Allowed images',
       allowImagesHint: 'Comma-separated absolute .sif paths a run may name. Leave blank to allow any existing absolute image path.',
-      timeoutMs: 'Run timeout (ms)',
-      timeoutMsHint: 'Wall-clock limit for one run. Leave blank for the default 300000.',
-      maxOutputBytes: 'Output cap (characters)',
-      maxOutputBytesHint: 'Character cap on each captured stream. Leave blank for the default 100000.',
       requireApproval: 'Require approval',
       requireApprovalHint: 'On asks a human before every run. Off (default) runs without a prompt, because the profile fixes the mount policy.',
       allowFakeroot: 'Allow fakeroot',
@@ -84,10 +80,6 @@ window.__ModuleLoader__.load({
       apptainerPathHint: 'apptainer 或 singularity 可执行文件的绝对路径；留空表示从 PATH 中解析。',
       allowImages: '允许的镜像',
       allowImagesHint: '允许运行的绝对 .sif 路径，用逗号分隔；留空表示允许任何已存在的绝对镜像路径。',
-      timeoutMs: '运行超时（毫秒）',
-      timeoutMsHint: '单次运行的墙钟上限；留空使用默认值 300000。',
-      maxOutputBytes: '输出上限（字符）',
-      maxOutputBytesHint: '每个输出流捕获的字符上限；留空使用默认值 100000。',
       requireApproval: '需要审批',
       requireApprovalHint: '开启后每次运行前询问人工；关闭（默认）不询问，因为挂载策略由配置文件固定。',
       allowFakeroot: '允许 fakeroot',
@@ -197,8 +189,6 @@ window.__ModuleLoader__.load({
     var FIELDS = [
       primitives.settingsTextField('apptainerPath'),
       settingsListField('allowImages'),
-      primitives.settingsNumberField('timeoutMs'),
-      primitives.settingsNumberField('maxOutputBytes'),
       settingsBooleanField('requireApproval'),
       settingsBooleanField('allowFakeroot'),
       settingsPermissionsField('permissions'),
@@ -425,8 +415,6 @@ window.__ModuleLoader__.load({
         children: [
           textField('apptainerPath', t('apptainerPath'), t('apptainerPathHint'), false),
           textField('allowImages', t('allowImages'), t('allowImagesHint'), false),
-          textField('timeoutMs', t('timeoutMs'), t('timeoutMsHint'), true),
-          textField('maxOutputBytes', t('maxOutputBytes'), t('maxOutputBytesHint'), true),
           switchField('requireApproval', t('requireApproval'), t('requireApprovalHint')),
           switchField('allowFakeroot', t('allowFakeroot'), t('allowFakerootHint')),
           jsx(PermissionsField, {
