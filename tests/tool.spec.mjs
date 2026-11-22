@@ -143,15 +143,80 @@ test('runs the command through a shell inside the image', () => {
  */
 const resolved = (config = {}) => new Config(config)
 
+/** A minimal job registry: it starts the spec's producer, waits, and exposes reads/removal. */
+const makeJobs = () => {
+  const started = []
+  const entryOf = (id) => started.find(entry => entry.id === id)
+  return {
+    started,
+    start(spec) {
+      const id = `job-${started.length + 1}`
+      const entry = { id, spec, hooks: undefined, removed: false, killed: undefined }
+      started.push(entry)
+      entry.hooks = spec.run({ id, append() {}, updateProgress() {} })
+      return id
+    },
+    wait(id, timeoutMs, owner, signal) {
+      const entry = entryOf(id)
+      const settled = entry.hooks.done.then(outcome => ({
+        id, status: outcome.status, detail: outcome.detail, exitCode: outcome.exitCode,
+      }))
+      if (timeoutMs <= 0) return settled
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve({ id, status: 'running' }), timeoutMs)
+        const onAbort = () => { clearTimeout(timer); reject(signal.reason) }
+        if (signal?.aborted) { onAbort(); return }
+        signal?.addEventListener('abort', onAbort, { once: true })
+        settled.then(
+          (view) => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolve(view) },
+          (error) => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); reject(error) },
+        )
+      })
+    },
+    read(id) {
+      const entry = entryOf(id)
+      const chunks = []
+      for (const source of entry.spec.output) {
+        const read = source.read(0)
+        if (read.text.length > 0) chunks.push({ at: 0, text: read.text, channel: source.channel })
+      }
+      return { chunks, lossy: false, job: { output: { total: 0, earliest: 0 } } }
+    },
+    kill(id, owner, reason) {
+      const entry = entryOf(id)
+      entry.killed = reason
+      entry.hooks.cancel(reason)
+      return 'requested'
+    },
+    remove(id) {
+      entryOf(id).removed = true
+    },
+  }
+}
+
 /** Register the tool against a throwaway context and return its definition. */
-const definition = (config = {}) => {
+const definition = (config = {}, jobs) => {
   let registered
-  apply({ tools: { register: (value) => { registered = value } } }, resolved(config))
+  apply({
+    tools: { register: (value) => { registered = value } },
+    get: (name) => name === 'jobs' ? jobs : undefined,
+    inject: (names, callback) => {
+      if (jobs !== undefined) {
+        callback({
+          jobs,
+          effect: (register) => {
+            const dispose = register()
+            return () => { if (typeof dispose === 'function') dispose() }
+          },
+        })
+      }
+    },
+  }, resolved(config))
   return registered
 }
 
 /** The JSON Schema the pipeline actually enforces on a successful value. */
-const enforcedOutput = (config = {}) => valueSchemaSpecToJsonSchema(definition(config).output.schema)
+const enforcedOutput = (config = {}, jobs) => valueSchemaSpecToJsonSchema(definition(config, jobs).output.schema)
 
 const value = (overrides = {}) => ({
   exitCode: 0, signal: null, stdout: '', stderr: '', workspace: WS,
@@ -264,7 +329,7 @@ const makeSubprocess = () => ({
   },
 })
 
-const execute = async (config, args, approvalOutcome = 'allowed-once', cwd = WS) => {
+const execute = async (config, args, approvalOutcome = 'allowed-once', cwd = WS, jobs) => {
   let registered
   const approvalCalls = []
   apply({
@@ -272,6 +337,18 @@ const execute = async (config, args, approvalOutcome = 'allowed-once', cwd = WS)
     sandboxPolicy: { resolve: () => ({ workspaceRoot: WS }) },
     approval: { request: async (request) => { approvalCalls.push(request); return approvalOutcome } },
     subprocess: makeSubprocess(),
+    get: (name) => name === 'jobs' ? jobs : undefined,
+    inject: (names, callback) => {
+      if (jobs !== undefined) {
+        callback({
+          jobs,
+          effect: (register) => {
+            const dispose = register()
+            return () => { if (typeof dispose === 'function') dispose() }
+          },
+        })
+      }
+    },
   }, resolved(config))
   const exec = { agent: { session: { header: { cwd } } }, callId: 'test-call', signal: undefined }
   return { value: await registered.execute(args, exec), approvalCalls }
@@ -361,6 +438,164 @@ test('large output keeps a tail and names the full-stream spill file', async () 
   assert.equal(readFileSync(value.stdoutSpillPath).length, 200_000)
   const rendered = definition({ apptainerPath: apptainer, allowImages: [image] }).output.render({}, value)[0].text
   assert.match(rendered, /\[output truncated; full output: /)
+})
+
+test('run_in_background is advertised only with a job registry', () => {
+  assert.equal(definition().parameters.properties.run_in_background, undefined)
+  const jobs = makeJobs()
+  assert.equal(definition({}, jobs).parameters.properties.run_in_background.type, 'boolean')
+})
+
+test('the background result satisfies the job-aware schema', () => {
+  const jobs = makeJobs()
+  assert.deepEqual(validateJsonSchemaValue(enforcedOutput({}, jobs), { kind: 'background', jobId: 'job-1' }, 'value'), [])
+})
+
+test('job_kill maps to the apptainer process termination', async () => {
+  const work = dir()
+  const apptainer = fakeApptainer(work, 10)
+  const image = join(work, 'fake.sif')
+  writeFileSync(image, '')
+  const jobs = makeJobs()
+  const { value } = await execute(
+    { apptainerPath: apptainer, allowImages: [image] },
+    { image, command: 'ignored', run_in_background: true },
+    'allowed-once',
+    work,
+    jobs,
+  )
+  assert.equal(value.kind, 'background')
+  const started = jobs.started[0]
+  started.hooks.cancel('stop')
+  const outcome = await started.hooks.done
+  assert.equal(outcome.status, 'killed')
+})
+
+test('a real foreground timeout promotes to a background job', { skip: containerSkip }, async () => {
+  const jobs = makeJobs()
+  const { value } = await execute(
+    { allowImages: [IMAGE] },
+    { image: IMAGE, command: 'sleep 2; echo promoted done', timeoutMs: 500 },
+    'allowed-once',
+    WS,
+    jobs,
+  )
+  assert.equal(value.kind, 'promoted')
+  assert.equal(jobs.started.length, 1)
+  const outcome = await jobs.started[0].hooks.done
+  assert.equal(outcome.status, 'completed')
+  assert.match(jobs.started[0].spec.output[0].read(0).text, /promoted done/)
+})
+
+test('a background run with a real image is registered as a job', { skip: containerSkip }, async () => {
+  const jobs = makeJobs()
+  const { value } = await execute(
+    { allowImages: [IMAGE] },
+    { image: IMAGE, command: 'sleep 1; echo bg done', run_in_background: true },
+    'allowed-once',
+    WS,
+    jobs,
+  )
+  assert.equal(value.kind, 'background')
+  assert.equal(jobs.started.length, 1)
+  const outcome = await jobs.started[0].hooks.done
+  assert.equal(outcome.status, 'completed')
+  assert.match(jobs.started[0].spec.output[0].read(0).text, /bg done/)
+})
+
+test('a foreground timeout promotes the run to a background job', async () => {
+  const work = dir()
+  const apptainer = join(work, 'fake-apptainer')
+  writeFileSync(apptainer, '#!/bin/sh\necho started\nsleep 1\necho finished\n')
+  chmodSync(apptainer, 0o755)
+  const image = join(work, 'fake.sif')
+  writeFileSync(image, '')
+  const jobs = makeJobs()
+  const { value } = await execute(
+    { apptainerPath: apptainer, allowImages: [image] },
+    { image, command: 'ignored', timeoutMs: 200 },
+    'allowed-once',
+    work,
+    jobs,
+  )
+  assert.equal(value.kind, 'promoted')
+  assert.equal(value.jobId, 'job-1')
+  assert.equal(value.timeoutMs, 200)
+  assert.match(value.output, /started/)
+  const outcome = await jobs.started[0].hooks.done
+  assert.equal(outcome.status, 'completed')
+  assert.match(jobs.started[0].spec.output[0].read(0).text, /finished/)
+})
+
+test('a foreground call that finishes within its timeout stays foreground', async () => {
+  const work = dir()
+  const apptainer = fakeApptainer(work, 1)
+  const image = join(work, 'fake.sif')
+  writeFileSync(image, '')
+  const jobs = makeJobs()
+  const { value } = await execute(
+    { apptainerPath: apptainer, allowImages: [image] },
+    { image, command: 'ignored', timeoutMs: 5000 },
+    'allowed-once',
+    work,
+    jobs,
+  )
+  assert.equal(value.kind, undefined)
+  assert.equal(value.exitCode, 0)
+  assert.match(value.stdout, /finished/)
+  assert.equal(jobs.started[0].removed, true)
+})
+
+test('a job-backed foreground call without a timeout waits for completion', async () => {
+  const work = dir()
+  const apptainer = fakeApptainer(work, 1)
+  const image = join(work, 'fake.sif')
+  writeFileSync(image, '')
+  const jobs = makeJobs()
+  const { value } = await execute(
+    { apptainerPath: apptainer, allowImages: [image] },
+    { image, command: 'ignored' },
+    'allowed-once',
+    work,
+    jobs,
+  )
+  assert.equal(value.kind, undefined)
+  assert.equal(value.exitCode, 0)
+  assert.match(value.stdout, /finished/)
+  assert.equal(jobs.started[0].removed, true)
+})
+
+test('the promoted result satisfies the job-aware schema and render', () => {
+  const jobs = makeJobs()
+  const result = { kind: 'promoted', jobId: 'job-1', timeoutMs: 200, output: 'started\n' }
+  assert.deepEqual(validateJsonSchemaValue(enforcedOutput({}, jobs), result, 'value'), [])
+  const text = definition({}, jobs).output.render({}, result)[0].text
+  assert.match(text, /still running after 200ms; moved to background job job-1/)
+  assert.match(text, /started/)
+})
+
+test('run_in_background registers an apptainer job and returns its id', async () => {
+  const work = dir()
+  const apptainer = fakeApptainer(work, 1)
+  const image = join(work, 'fake.sif')
+  writeFileSync(image, '')
+  const jobs = makeJobs()
+  const { value } = await execute(
+    { apptainerPath: apptainer, allowImages: [image] },
+    { image, command: 'ignored', run_in_background: true },
+    'allowed-once',
+    work,
+    jobs,
+  )
+  assert.equal(value.kind, 'background')
+  assert.equal(value.jobId, 'job-1')
+  assert.equal(jobs.started.length, 1)
+  const started = jobs.started[0]
+  assert.equal(started.spec.kind, 'apptainer')
+  const outcome = await started.hooks.done
+  assert.equal(outcome.status, 'completed')
+  const stdout = started.spec.output[0].read(0)
+  assert.match(stdout.text, /finished/)
 })
 
 test('a run needs no approval by default', { skip: containerSkip }, async () => {

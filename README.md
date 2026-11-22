@@ -74,6 +74,17 @@ wall-clock limit. Large stdout/stderr keeps a bounded tail in the tool result an
 spills the complete stream to a file named in the result; redirect or pipe inside
 the command when you want a different output budget.
 
+### Background jobs
+
+When the profile composes the job registry (`ctx.jobs`), `apptainer_run` also
+advertises `run_in_background`. It starts the container without a timeout,
+registers the process as an `apptainer` job, and returns the job id; the generic
+`job_output` and `job_kill` tools then read the stream and stop it. The same
+bounded tail and full-stream spill rules apply. A foreground call with a positive
+`timeoutMs` waits up to that limit; on expiry it returns a `promoted` result with
+the job id and output so far, and the container keeps running for `job_output` /
+`job_kill`. Without a job registry, the same timeout still kills the run.
+
 ### Mount permissions
 
 A bind's source is matched by its **longest** matching key, with `"*"` as the
