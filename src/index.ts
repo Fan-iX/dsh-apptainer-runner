@@ -85,6 +85,13 @@ const OUTPUT_SPILL_BYTES = 64 * 1024 * 1024
 /** SIGTERM-to-SIGKILL grace for the managed process range. */
 const TERMINATION_GRACE_MS = 3_000
 
+/**
+ * Wait slice for a foreground job without a deadline. Each slice is a live
+ * registry waiter, so the job's settlement stays awaited (no completion notice)
+ * and the record becomes removable when it finally settles.
+ */
+const WAIT_SLICE_MS = 60_000
+
 /** One extra mount requested by the model. */
 interface BindSpec {
   source: string
@@ -305,28 +312,6 @@ export function apply(ctx: Context, config: Config) {
     return out + (err.length > 0 ? `${separator}[stderr]\n${err}` : '')
   }
 
-  /** Wait for a process, waking on the tool call's abort. */
-  const waitOrAbort = async (done: Promise<unknown>, signal: AbortSignal | undefined): Promise<void> => {
-    if (signal === undefined) {
-      await done
-      return
-    }
-    let listener: (() => void) | undefined
-    const aborted = new Promise<never>((_resolve, reject) => {
-      if (signal.aborted) {
-        reject(signal.reason)
-        return
-      }
-      listener = () => { reject(signal.reason) }
-      signal.addEventListener('abort', listener, { once: true })
-    })
-    try {
-      await Promise.race([done, aborted])
-    } finally {
-      if (listener !== undefined) signal.removeEventListener('abort', listener)
-    }
-  }
-
   /**
    * Spawn the apptainer process inside a job starter and return its handle.
    * @param jobs - the composed registry.
@@ -429,7 +414,13 @@ export function apply(ctx: Context, config: Config) {
     /** Stop a job this call started and remove a settled record the model never saw. */
     const stop = async (reason: string): Promise<void> => {
       jobs.kill(id, owner, reason)
-      await handle.done.catch(() => {})
+      try {
+        await jobs.wait(id, WAIT_SLICE_MS, owner)
+      } catch {
+        // The registry may be unavailable; the process handle still guarantees
+        // the spawn this call owns is gone.
+        await handle.done.catch(() => {})
+      }
       try {
         jobs.remove(id, owner)
       } catch {
@@ -438,14 +429,18 @@ export function apply(ctx: Context, config: Config) {
       }
     }
     if (timeoutMs === 0) {
-      try {
-        await waitOrAbort(handle.done, exec.signal)
-      } catch (error) {
-        if (exec.signal?.aborted === true) {
+      // Wait through the registry in slices, not on the raw process: a
+      // foreground call must not surface the internal job's completion notice
+      // or leave its record behind after the process settles.
+      while (true) {
+        let view
+        try {
+          view = await jobs.wait(id, WAIT_SLICE_MS, owner, exec.signal)
+        } catch (error) {
           await stop('tool call aborted')
           throw error
         }
-        // The process itself failed; settleResult reports it below.
+        if (view.status !== 'running' && view.status !== 'stopping') break
       }
       try {
         jobs.remove(id, owner)
