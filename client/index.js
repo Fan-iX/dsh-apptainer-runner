@@ -68,6 +68,7 @@ window.__ModuleLoader__.load({
       permissionsHintNone: 'none',
       permissionsHintSeparator: ', ',
       permissionsHintEnd: '.',
+      permissionsHintIsolation: '`/home` and `/tmp` are isolation flags, not bind paths.',
       permissionsKeyLabel: 'Host path',
       permissionsKeyPlaceholder: '/srv/data',
       permissionsValueLabel: 'Access',
@@ -107,6 +108,7 @@ window.__ModuleLoader__.load({
       permissionsHintNone: '无',
       permissionsHintSeparator: '，',
       permissionsHintEnd: '。',
+      permissionsHintIsolation: '`/home` 和 `/tmp` 是隔离参数，不是挂载路径。',
       permissionsKeyLabel: '宿主路径',
       permissionsKeyPlaceholder: '/srv/data',
       permissionsValueLabel: '访问权限',
@@ -133,8 +135,12 @@ window.__ModuleLoader__.load({
     var BADGE_STYLE = { fontSize: '0.75em', opacity: 0.75, border: '1px solid currentColor', borderRadius: '4px', padding: '0 4px' }
     var HINT_STYLE = { margin: '6px 0 0', opacity: 0.72, fontSize: '0.85em' }
     var LINK_STYLE = { background: 'none', border: 'none', color: 'inherit', font: 'inherit', padding: 0, cursor: 'pointer', textDecoration: 'underline', opacity: 0.8 }
-    var ROW_STYLE = { display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }
-    var KEY_INPUT_STYLE = { flex: '1 1 auto', minWidth: 0 }
+    var SWITCH_ROW_STYLE = { display: 'flex', alignItems: 'center', gap: '8px' }
+    var SWITCH_HINT_STYLE = { opacity: 0.72, fontSize: '0.85em' }
+    var ROW_STYLE = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 8em 4em', alignItems: 'center', columnGap: '6px', marginBottom: '6px' }
+    var KEY_INPUT_STYLE = { width: '100%', minWidth: 0, boxSizing: 'border-box' }
+    var SELECT_STYLE = { width: '100%', boxSizing: 'border-box' }
+    var ROW_ACTION_STYLE = Object.assign({}, LINK_STYLE, { justifySelf: 'start' })
 
     /**
      * A whole-boolean field. Only `true` and `false` are values this field
@@ -276,7 +282,9 @@ window.__ModuleLoader__.load({
         children: [
           jsxs('div', { style: LABEL_STYLE, children: marks }),
           props.control,
-          jsx('p', { style: HINT_STYLE, children: props.invalid ? props.invalidLabel : props.hint }),
+          props.hint === undefined
+            ? null
+            : jsx('p', { style: HINT_STYLE, children: props.invalid ? props.invalidLabel : props.hint }),
         ],
       })
     }
@@ -291,19 +299,22 @@ window.__ModuleLoader__.load({
       var state = props.state
       return jsx(FieldFrame, {
         label: props.label,
-        hint: props.hint,
         overridden: state.overridden,
         overriddenLabel: props.overriddenLabel,
         resetLabel: props.resetLabel,
-        invalid: state.invalid,
-        invalidLabel: props.invalidLabel,
         disabled: props.disabled,
         onReset: props.onReset,
-        control: jsx(primitives.Switch, {
-          checked: state.text === 'true',
-          onChange: next => { props.onEdit(next ? 'true' : 'false') },
-          label: props.label,
-          disabled: props.disabled,
+        control: jsxs('div', {
+          style: SWITCH_ROW_STYLE,
+          children: [
+            jsx(primitives.Switch, {
+              checked: state.text === 'true',
+              onChange: next => { props.onEdit(next ? 'true' : 'false') },
+              label: props.label,
+              disabled: props.disabled,
+            }),
+            jsx('span', { style: SWITCH_HINT_STYLE, children: state.invalid ? props.invalidLabel : props.hint }),
+          ],
         }),
       })
     }
@@ -364,11 +375,12 @@ window.__ModuleLoader__.load({
           jsx('select', {
             value: valueOf(row.key),
             disabled,
+            style: SELECT_STYLE,
             'aria-label': props.valueLabel,
             onChange: event => { commitDefault(row.key, event.target.value) },
             children: permissionOptions(props),
           }),
-          jsx('span', { style: { flex: 'none', width: '3.5em' }, 'aria-hidden': true }),
+          jsx('span', { 'aria-hidden': true }),
         ],
       }))
       userRows.forEach((row, index) => {
@@ -392,6 +404,7 @@ window.__ModuleLoader__.load({
             jsx('select', {
               value: row.value,
               disabled,
+              style: SELECT_STYLE,
               'aria-label': props.valueLabel,
               onChange: event => {
                 var next = userRows.slice()
@@ -402,7 +415,7 @@ window.__ModuleLoader__.load({
             }),
             jsx('button', {
               type: 'button',
-              style: LINK_STYLE,
+              style: ROW_ACTION_STYLE,
               disabled,
               onClick: () => { commitUser(userRows.filter((_row, keep) => keep !== index)) },
               children: props.removeLabel,
@@ -460,7 +473,7 @@ window.__ModuleLoader__.load({
         var paths = userRows.filter(row => row.value === category[1]).map(row => row.key)
         return t(category[0]) + ' ' + (paths.length === 0 ? t('permissionsHintNone') : paths.join(', '))
       })
-      return t(defaultLabel) + ' ' + clauses.join(t('permissionsHintSeparator')) + t('permissionsHintEnd')
+      return t(defaultLabel) + ' ' + clauses.join(t('permissionsHintSeparator')) + t('permissionsHintEnd') + ' ' + t('permissionsHintIsolation')
     }
 
     /**

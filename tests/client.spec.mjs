@@ -188,9 +188,9 @@ test('flipping the fakeroot switch stages the matching draft text', () => {
 test('the fakeroot hint follows the current switch state', () => {
   const [entry] = mount()
   mounted.model.fields.allowFakeroot = { text: 'true', overridden: false, invalid: false }
-  assert.ok(findAll(render(entry).tree, 'p').some(node => node.props.children === 'allowFakerootOn'))
+  assert.ok(findAll(render(entry).tree, 'span').some(node => node.props.children === 'allowFakerootOn'))
   mounted.model.fields.allowFakeroot = { text: 'false', overridden: false, invalid: false }
-  assert.ok(findAll(render(entry).tree, 'p').some(node => node.props.children === 'allowFakerootOff'))
+  assert.ok(findAll(render(entry).tree, 'span').some(node => node.props.children === 'allowFakerootOff'))
 })
 
 test('the permission list renders the built-in rows plus one row per other override', () => {
