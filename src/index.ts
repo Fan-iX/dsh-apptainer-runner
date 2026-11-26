@@ -39,12 +39,6 @@ export interface Config {
   permissions: Volatile<Record<string, PathPermission | null> | undefined>
   /** Images a run may name. Empty allows any existing absolute image path. */
   allowImages: Volatile<string[]>
-  /**
-   * Ask the user to approve every run. Off by default: the boundary is the argv
-   * this plugin builds, not the prompt, so a deployment that trusts that argv
-   * should not make a human click through it on each call.
-   */
-  requireApproval: Volatile<boolean>
   /** Permit the model to pass `fakeroot: true`. */
   allowFakeroot: Volatile<boolean>
 }
@@ -59,18 +53,13 @@ export const Config = Schema.object({
     Schema.const(false), Schema.const(null), Schema.const('ro'), Schema.const(true),
   ])).volatile(),
   allowImages: Schema.array(Schema.string()).default([]).volatile(),
-  requireApproval: Schema.boolean().default(false).volatile(),
   allowFakeroot: Schema.boolean().default(false).volatile(),
 })
 
 export const name = 'dsh-apptainer-runner'
 
-/**
- * Cordis services this plugin needs; it stays unloaded until they are available.
- * `approval` is declared unconditionally because a deployment may set
- * `requireApproval: true`; every base-backed profile ships the seam.
- */
-export const inject = ['tools', 'approval', 'sandboxPolicy', 'subprocess']
+/** Cordis services this plugin needs; it stays unloaded until they are available. */
+export const inject = ['tools', 'sandboxPolicy', 'subprocess']
 
 /** Container path the session workspace is always mounted read-write at. */
 const WORKSPACE_MOUNT = '/work'
@@ -596,7 +585,7 @@ export function apply(ctx: Context, config: Config) {
       },
       async execute(args: RunArgs, exec) {
         const agent = exec.agent
-        if (agent === undefined) throw new Error('apptainer_run requires an agent session to resolve the workspace and request approval')
+        if (agent === undefined) throw new Error('apptainer_run requires an agent session to resolve the workspace')
         const cwd = agent.session.header.cwd
         if (cwd === undefined) throw new Error('apptainer_run requires a session with a working directory')
         const workspaceRoot = resolve(ctx.sandboxPolicy.resolve({ session: agent.session }).workspaceRoot)
@@ -625,22 +614,6 @@ export function apply(ctx: Context, config: Config) {
           }
         }
 
-        // Approval is optional and off by default: the boundary is the argv below,
-        // which the model cannot widen. A deployment that wants a human confirmation
-        // per run sets `requireApproval: true`, and then the grant is one-shot —
-        // never remembered across calls.
-        if (config.requireApproval.get()) {
-          const outcome = await ctx.approval.request({
-            agent,
-            toolName: 'apptainer_run',
-            callId: exec.callId,
-            reason: `Run an Apptainer container: ${args.image} — ${args.command}`,
-            ...exec.signal === undefined ? {} : { signal: exec.signal },
-          })
-          if (outcome !== 'allowed-once') {
-            throw new Error(`the user did not approve this container run (${outcome}); stop and explain instead of retrying`)
-          }
-        }
         exec.signal?.throwIfAborted()
 
         const argv = buildArgv({ apptainer, image: args.image, workspaceRoot, permissions, args })

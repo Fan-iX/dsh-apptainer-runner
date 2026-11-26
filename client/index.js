@@ -35,11 +35,18 @@ window.__ModuleLoader__.load({
     /** The editable fields, in the order the page renders them. */
     var FIELD_NAMES = [
       'apptainerPath', 'allowImages',
-      'requireApproval', 'allowFakeroot', 'permissions',
+      'allowFakeroot', 'permissions',
     ]
 
     /** The mount decisions a permission row offers, in dropdown order. */
     var PERMISSION_CHOICES = ['true', 'ro', 'false']
+
+    /** Built-in mount-policy rows: always shown, never removable, overridable by a same-key row. */
+    var DEFAULT_PERMISSION_ROWS = [
+      { key: '*', value: 'false' },
+      { key: '/home', value: 'false' },
+      { key: '/tmp', value: 'true' },
+    ]
 
     /** English copy. */
     var en = {
@@ -48,12 +55,19 @@ window.__ModuleLoader__.load({
       apptainerPathHint: 'Absolute path to the apptainer or singularity binary. Leave blank to resolve it from PATH.',
       allowImages: 'Allowed images',
       allowImagesHint: 'Comma-separated absolute .sif paths a run may name. Leave blank to allow any existing absolute image path.',
-      requireApproval: 'Require approval',
-      requireApprovalHint: 'On asks a human before every run. Off (default) runs without a prompt, because the profile fixes the mount policy.',
       allowFakeroot: 'Allow fakeroot',
-      allowFakerootHint: 'On lets the model pass fakeroot: true. Off (default) refuses it.',
+      allowFakerootOn: 'Allows the model to pass fakeroot: true.',
+      allowFakerootOff: 'Does not allow the model to pass fakeroot: true.',
       permissions: 'Path permissions',
-      permissionsHint: 'One row per host path. A path is mounted only when the longest matching key grants it — `*` covers every path no other row mentions, while `/home` and `/tmp` select Apptainer isolation flags instead of binds. The built-in defaults (`*`: false, `/home`: false, `/tmp`: true) stay underneath these rows. A repeated key keeps its last row.',
+      permissionsHintDefaultWritable: 'Default: read-write.',
+      permissionsHintDefaultReadOnly: 'Default: read-only.',
+      permissionsHintDefaultForbidden: 'Default: forbidden.',
+      permissionsHintWritable: 'Writable paths:',
+      permissionsHintReadOnly: 'Read-only paths:',
+      permissionsHintForbidden: 'Forbidden paths:',
+      permissionsHintNone: 'none',
+      permissionsHintSeparator: ', ',
+      permissionsHintEnd: '.',
       permissionsKeyLabel: 'Host path',
       permissionsKeyPlaceholder: '/srv/data',
       permissionsValueLabel: 'Access',
@@ -80,12 +94,19 @@ window.__ModuleLoader__.load({
       apptainerPathHint: 'apptainer 或 singularity 可执行文件的绝对路径；留空表示从 PATH 中解析。',
       allowImages: '允许的镜像',
       allowImagesHint: '允许运行的绝对 .sif 路径，用逗号分隔；留空表示允许任何已存在的绝对镜像路径。',
-      requireApproval: '需要审批',
-      requireApprovalHint: '开启后每次运行前询问人工；关闭（默认）不询问，因为挂载策略由配置文件固定。',
       allowFakeroot: '允许 fakeroot',
-      allowFakerootHint: '开启后允许模型传入 fakeroot: true；关闭（默认）拒绝。',
+      allowFakerootOn: '允许模型传入 fakeroot: true',
+      allowFakerootOff: '不允许模型传入 fakeroot: true',
       permissions: '路径权限',
-      permissionsHint: '每个宿主路径一行。只有当匹配该路径的最长键授予权限时才会挂载——`*` 覆盖所有未被其他行提到的路径，`/home` 和 `/tmp` 用于选择 Apptainer 的隔离参数而不是挂载。这些行之下仍然保留内置默认值（`*`: false、`/home`: false、`/tmp`: true）。键重复时以最后一行为准。',
+      permissionsHintDefaultWritable: '默认可读写。',
+      permissionsHintDefaultReadOnly: '默认只读。',
+      permissionsHintDefaultForbidden: '默认禁止。',
+      permissionsHintWritable: '可写的路径为',
+      permissionsHintReadOnly: '只读的路径为',
+      permissionsHintForbidden: '禁止的路径为',
+      permissionsHintNone: '无',
+      permissionsHintSeparator: '，',
+      permissionsHintEnd: '。',
       permissionsKeyLabel: '宿主路径',
       permissionsKeyPlaceholder: '/srv/data',
       permissionsValueLabel: '访问权限',
@@ -189,7 +210,6 @@ window.__ModuleLoader__.load({
     var FIELDS = [
       primitives.settingsTextField('apptainerPath'),
       settingsListField('allowImages'),
-      settingsBooleanField('requireApproval'),
       settingsBooleanField('allowFakeroot'),
       settingsPermissionsField('permissions'),
     ]
@@ -288,65 +308,114 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /** The three mount-decision options shared by every row. */
+    function permissionOptions(props) {
+      return PERMISSION_CHOICES.map(choice => jsx('option', {
+        key: choice,
+        value: choice,
+        children: choice === 'true' ? props.trueLabel : choice === 'ro' ? props.readOnlyLabel : props.falseLabel,
+      }))
+    }
+
+    /** True for the three built-in keys whose defaults are always listed. */
+    function isDefaultPermissionKey(key) {
+      return key === '*' || key === '/home' || key === '/tmp'
+    }
+
     /**
-     * The path permission table as an addable key/value list: a text input for the
-     * host path and a dropdown for the mount decision. Every edit rewrites the
-     * field's draft text, so one save writes one table.
+     * The path permission table: the three built-in rows first (fixed keys, editable
+     * values), then the deployment's other overrides. Editing a built-in row writes
+     * an override only while its value differs from the built-in default.
      * @param props - copy, the field's state, and the form's edit action.
      * @returns the list field.
      */
     function PermissionsField(props) {
       var state = props.state
-      var rows = permissionRows(state.text)
+      var entries = permissionRows(state.text)
+      var specialRows = entries.filter(entry => isDefaultPermissionKey(entry.key))
+      var userRows = entries.filter(entry => !isDefaultPermissionKey(entry.key))
       var disabled = props.disabled
       var commit = next => { props.onEdit(permissionText(next)) }
-      var controls = rows.map((row, index) => jsxs('div', {
-        key: 'row-' + String(index),
+      var valueOf = key => {
+        var found = specialRows.find(entry => entry.key === key)
+        if (found !== undefined) return found.value
+        var builtIn = DEFAULT_PERMISSION_ROWS.find(row => row.key === key)
+        return builtIn === undefined ? 'false' : builtIn.value
+      }
+      var commitDefault = (key, value) => {
+        var builtIn = DEFAULT_PERMISSION_ROWS.find(row => row.key === key)
+        var nextSpecial = specialRows.filter(entry => entry.key !== key)
+        if (value !== builtIn.value) nextSpecial.push({ key, value })
+        commit(nextSpecial.concat(userRows))
+      }
+      var commitUser = next => { commit(specialRows.concat(next)) }
+      var controls = DEFAULT_PERMISSION_ROWS.map(row => jsxs('div', {
+        key: 'default-' + row.key,
         style: ROW_STYLE,
         children: [
           jsx('input', {
             type: 'text',
             value: row.key,
-            disabled,
+            disabled: true,
+            readOnly: true,
             style: KEY_INPUT_STYLE,
             'aria-label': props.keyLabel,
-            placeholder: props.keyPlaceholder,
-            onChange: event => {
-              var next = rows.slice()
-              next[index] = { key: event.target.value, value: row.value }
-              commit(next)
-            },
           }),
           jsx('select', {
-            value: row.value,
+            value: valueOf(row.key),
             disabled,
             'aria-label': props.valueLabel,
-            onChange: event => {
-              var next = rows.slice()
-              next[index] = { key: row.key, value: event.target.value }
-              commit(next)
-            },
-            children: PERMISSION_CHOICES.map(choice => jsx('option', {
-              key: choice,
-              value: choice,
-              children: choice === 'true' ? props.trueLabel : choice === 'ro' ? props.readOnlyLabel : props.falseLabel,
-            })),
+            onChange: event => { commitDefault(row.key, event.target.value) },
+            children: permissionOptions(props),
           }),
-          jsx('button', {
-            type: 'button',
-            style: LINK_STYLE,
-            disabled,
-            onClick: () => { commit(rows.filter((_row, keep) => keep !== index)) },
-            children: props.removeLabel,
-          }),
+          jsx('span', { style: { flex: 'none', width: '3.5em' }, 'aria-hidden': true }),
         ],
       }))
+      userRows.forEach((row, index) => {
+        controls.push(jsxs('div', {
+          key: 'row-' + String(index),
+          style: ROW_STYLE,
+          children: [
+            jsx('input', {
+              type: 'text',
+              value: row.key,
+              disabled,
+              style: KEY_INPUT_STYLE,
+              'aria-label': props.keyLabel,
+              placeholder: props.keyPlaceholder,
+              onChange: event => {
+                var next = userRows.slice()
+                next[index] = { key: event.target.value, value: row.value }
+                commitUser(next)
+              },
+            }),
+            jsx('select', {
+              value: row.value,
+              disabled,
+              'aria-label': props.valueLabel,
+              onChange: event => {
+                var next = userRows.slice()
+                next[index] = { key: row.key, value: event.target.value }
+                commitUser(next)
+              },
+              children: permissionOptions(props),
+            }),
+            jsx('button', {
+              type: 'button',
+              style: LINK_STYLE,
+              disabled,
+              onClick: () => { commitUser(userRows.filter((_row, keep) => keep !== index)) },
+              children: props.removeLabel,
+            }),
+          ],
+        }))
+      })
       controls.push(jsx('button', {
         key: 'add',
         type: 'button',
         style: LINK_STYLE,
         disabled,
-        onClick: () => { commit(rows.concat([{ key: '', value: 'false' }])) },
+        onClick: () => { commitUser(userRows.concat([{ key: '', value: 'false' }])) },
         children: props.addLabel,
       }))
       return jsx(FieldFrame, {
@@ -361,6 +430,37 @@ window.__ModuleLoader__.load({
         onReset: props.onReset,
         control: jsxs('div', { children: controls }),
       })
+    }
+
+    /**
+     * Describe the effective bind policy: the fallback's access, then the paths
+     * whose access differs from it. `/home` and `/tmp` are isolation flags.
+     * @param text - the staged permission table.
+     * @param t - the locale reader.
+     * @returns the support summary shown under the list.
+     */
+    function permissionSupportHint(text, t) {
+      var entries = permissionRows(text)
+      var special = {}
+      var userRows = []
+      entries.forEach(entry => {
+        if (isDefaultPermissionKey(entry.key)) special[entry.key] = entry.value
+        else userRows.push(entry)
+      })
+      var fallback = special['*'] === undefined ? 'false' : special['*']
+      var defaultLabel = fallback === 'true'
+        ? 'permissionsHintDefaultWritable'
+        : fallback === 'ro' ? 'permissionsHintDefaultReadOnly' : 'permissionsHintDefaultForbidden'
+      var categories = fallback === 'true'
+        ? [['permissionsHintForbidden', 'false'], ['permissionsHintReadOnly', 'ro']]
+        : fallback === 'ro'
+          ? [['permissionsHintWritable', 'true'], ['permissionsHintForbidden', 'false']]
+          : [['permissionsHintWritable', 'true'], ['permissionsHintReadOnly', 'ro']]
+      var clauses = categories.map(category => {
+        var paths = userRows.filter(row => row.value === category[1]).map(row => row.key)
+        return t(category[0]) + ' ' + (paths.length === 0 ? t('permissionsHintNone') : paths.join(', '))
+      })
+      return t(defaultLabel) + ' ' + clauses.join(t('permissionsHintSeparator')) + t('permissionsHintEnd')
     }
 
     /**
@@ -415,12 +515,11 @@ window.__ModuleLoader__.load({
         children: [
           textField('apptainerPath', t('apptainerPath'), t('apptainerPathHint'), false),
           textField('allowImages', t('allowImages'), t('allowImagesHint'), false),
-          switchField('requireApproval', t('requireApproval'), t('requireApprovalHint')),
-          switchField('allowFakeroot', t('allowFakeroot'), t('allowFakerootHint')),
+          switchField('allowFakeroot', t('allowFakeroot'), state.allowFakeroot.text === 'true' ? t('allowFakerootOn') : t('allowFakerootOff')),
           jsx(PermissionsField, {
             key: 'permissions',
             label: t('permissions'),
-            hint: t('permissionsHint'),
+            hint: permissionSupportHint(state.permissions.text, t),
             state: state.permissions,
             overriddenLabel: t('overridden'),
             resetLabel: t('reset'),

@@ -281,10 +281,6 @@ function probeSkip() {
   return `Apptainer cannot start in this environment${reason === '' ? '' : ` (${reason})`}; run the container tests outside the sandbox, or exercise them through the apptainer_run tool`
 }
 
-/**
- * Run one command through `execute` against a context that records approvals.
- * @returns the canonical value plus every `approval.request` call it made.
- */
 /** A minimal local subprocess service: Node spawn plus collect-mode readers. */
 const makeSubprocess = () => ({
   spawn(spec) {
@@ -329,13 +325,11 @@ const makeSubprocess = () => ({
   },
 })
 
-const execute = async (config, args, approvalOutcome = 'allowed-once', cwd = WS, jobs) => {
+const execute = async (config, args, cwd = WS, jobs) => {
   let registered
-  const approvalCalls = []
   apply({
     tools: { register: (value) => { registered = value } },
     sandboxPolicy: { resolve: () => ({ workspaceRoot: WS }) },
-    approval: { request: async (request) => { approvalCalls.push(request); return approvalOutcome } },
     subprocess: makeSubprocess(),
     get: (name) => name === 'jobs' ? jobs : undefined,
     inject: (names, callback) => {
@@ -351,7 +345,7 @@ const execute = async (config, args, approvalOutcome = 'allowed-once', cwd = WS,
     },
   }, resolved(config))
   const exec = { agent: { session: { header: { cwd } } }, callId: 'test-call', signal: undefined }
-  return { value: await registered.execute(args, exec), approvalCalls }
+  return { value: await registered.execute(args, exec) }
 }
 
 test('a real run reports exit 0 and satisfies the declared schema', { skip: containerSkip }, async () => {
@@ -397,7 +391,6 @@ test('timeoutMs: 0 lets a long run finish', async () => {
   const { value } = await execute(
     { apptainerPath: apptainer, allowImages: [image] },
     { image, command: 'ignored', timeoutMs: 0 },
-    'allowed-once',
     work,
   )
   assert.equal(value.timedOut, false)
@@ -413,7 +406,6 @@ test('a positive timeoutMs still caps a long run', async () => {
   const { value } = await execute(
     { apptainerPath: apptainer, allowImages: [image] },
     { image, command: 'ignored', timeoutMs: 200 },
-    'allowed-once',
     work,
   )
   assert.equal(value.timedOut, true)
@@ -430,7 +422,6 @@ test('large output keeps a tail and names the full-stream spill file', async () 
   const { value } = await execute(
     { apptainerPath: apptainer, allowImages: [image] },
     { image, command: 'ignored' },
-    'allowed-once',
     work,
   )
   assert.equal(value.stdoutTruncated, true)
@@ -460,7 +451,6 @@ test('job_kill maps to the apptainer process termination', async () => {
   const { value } = await execute(
     { apptainerPath: apptainer, allowImages: [image] },
     { image, command: 'ignored', run_in_background: true },
-    'allowed-once',
     work,
     jobs,
   )
@@ -476,7 +466,6 @@ test('a real foreground timeout promotes to a background job', { skip: container
   const { value } = await execute(
     { allowImages: [IMAGE] },
     { image: IMAGE, command: 'sleep 2; echo promoted done', timeoutMs: 500 },
-    'allowed-once',
     WS,
     jobs,
   )
@@ -492,7 +481,6 @@ test('a background run with a real image is registered as a job', { skip: contai
   const { value } = await execute(
     { allowImages: [IMAGE] },
     { image: IMAGE, command: 'sleep 1; echo bg done', run_in_background: true },
-    'allowed-once',
     WS,
     jobs,
   )
@@ -514,7 +502,6 @@ test('a foreground timeout promotes the run to a background job', async () => {
   const { value } = await execute(
     { apptainerPath: apptainer, allowImages: [image] },
     { image, command: 'ignored', timeoutMs: 200 },
-    'allowed-once',
     work,
     jobs,
   )
@@ -536,7 +523,6 @@ test('a foreground call that finishes within its timeout stays foreground', asyn
   const { value } = await execute(
     { apptainerPath: apptainer, allowImages: [image] },
     { image, command: 'ignored', timeoutMs: 5000 },
-    'allowed-once',
     work,
     jobs,
   )
@@ -555,7 +541,6 @@ test('a job-backed foreground call without a timeout waits for completion', asyn
   const { value } = await execute(
     { apptainerPath: apptainer, allowImages: [image] },
     { image, command: 'ignored' },
-    'allowed-once',
     work,
     jobs,
   )
@@ -583,7 +568,6 @@ test('run_in_background registers an apptainer job and returns its id', async ()
   const { value } = await execute(
     { apptainerPath: apptainer, allowImages: [image] },
     { image, command: 'ignored', run_in_background: true },
-    'allowed-once',
     work,
     jobs,
   )
@@ -596,33 +580,6 @@ test('run_in_background registers an apptainer job and returns its id', async ()
   assert.equal(outcome.status, 'completed')
   const stdout = started.spec.output[0].read(0)
   assert.match(stdout.text, /finished/)
-})
-
-test('a run needs no approval by default', { skip: containerSkip }, async () => {
-  const { value, approvalCalls } = await execute({ allowImages: [IMAGE] }, { image: IMAGE, command: 'echo unapproved' })
-  assert.equal(value.exitCode, 0)
-  assert.deepEqual(approvalCalls, [], 'the default deployment must not ask a human')
-})
-
-test('requireApproval: true asks once and runs on a one-shot grant', { skip: containerSkip }, async () => {
-  const config = { allowImages: [IMAGE], requireApproval: true }
-  const { value, approvalCalls } = await execute(config, { image: IMAGE, command: 'echo approved' }, 'allowed-once')
-  assert.equal(value.exitCode, 0)
-  assert.equal(approvalCalls.length, 1)
-  assert.equal(approvalCalls[0].toolName, 'apptainer_run')
-})
-
-test('requireApproval: true refuses to run when the request is denied', { skip: containerSkip }, async () => {
-  const config = { allowImages: [IMAGE], requireApproval: true }
-  await assert.rejects(
-    execute(config, { image: IMAGE, command: 'echo denied' }, 'rejected'),
-    /did not approve this container run \(rejected\)/,
-  )
-})
-
-test('requireApproval is off unless a deployment asks for it', () => {
-  assert.equal(new Config({}).requireApproval.get(), false)
-  assert.equal(new Config({ requireApproval: true }).requireApproval.get(), true)
 })
 
 // --- the settings page contract ---------------------------------------------
@@ -641,7 +598,7 @@ const fieldNode = (name) => {
 }
 
 test('every field the settings page edits is volatile', () => {
-  for (const name of ['apptainerPath', 'allowImages', 'requireApproval', 'allowFakeroot', 'permissions']) {
+  for (const name of ['apptainerPath', 'allowImages', 'allowFakeroot', 'permissions']) {
     assert.equal(fieldNode(name).meta?.volatile, true, `${name} must be volatile or the namespace is never served`)
   }
 })

@@ -17,7 +17,7 @@ boundary out of its own argv.
 | Gives it | the session workspace, read-write, mounted at the neutral `/work` |
 | Keeps out | host home, `/tmp` and `/etc`; writes outside the bounds land in a throwaway overlay |
 | Adds on request | host paths from a permission table, read-only unless the table says otherwise |
-| Asks first | nothing by default; `requireApproval: true` restores a one-shot prompt per run |
+| Asks first | never; the plugin does not prompt |
 | Configured by | profile YAML, or the plugin's page in the Web GUI |
 
 The container is built with `--containall --no-home --writable-tmpfs`, one
@@ -65,7 +65,6 @@ plugin.
 | --- | --- | --- |
 | `permissions` | see below | Path-keyed mount policy. |
 | `allowImages` | `[]` | Images a run may name; empty allows any existing absolute path. |
-| `requireApproval` | `false` | Ask a human before each run. |
 | `allowFakeroot` | `false` | Permit `fakeroot: true`. |
 | `apptainerPath` | `PATH` | Absolute path to the Apptainer binary. |
 
@@ -91,6 +90,14 @@ A bind's source is matched by its **longest** matching key, with `"*"` as the
 fallback. Values are `false` (not mounted), `"ro"`, or `true`; a key written bare
 (`/srv/data:`) means `"ro"`. Defaults are `{ "*": false, "/home": false, "/tmp":
 true }`, merged under your table, so a deployment states only its differences.
+The settings page always shows those three rows; their values are editable and an
+edit writes an override (a value equal to the built-in default removes it), and the
+rows cannot be removed.
+
+The hint under the table describes the effective support from the `*` fallback: with
+`"*": true` it lists the forbidden and read-only exceptions, with `"*": "ro"` the
+writable and forbidden ones, and with `"*": false` the writable and read-only ones.
+`/home` and `/tmp` are isolation flags, not bind paths.
 
 ```yaml
 - id: apptainer-runner
@@ -119,30 +126,31 @@ binds. `true` for `/home` omits `--no-home`; `false` or `"ro"` for `/tmp` passes
 
 ### Approval
 
-Runs need no approval by default, because the model cannot widen the argv: binds are
-gated by `permissions`, `fakeroot` by `allowFakeroot`, and everything outside the
-bound paths stays in a throwaway overlay. `requireApproval: true` asks a human
-before each spawn, and the grant is one-shot — never remembered across calls.
+Runs never prompt: the model cannot widen the argv — binds are gated by
+`permissions`, `fakeroot` by `allowFakeroot`, and everything outside the bound
+paths stays in a throwaway overlay. If you need a human gate, run Apptainer through
+your own approval flow (for example the plain shell tool) instead of this plugin.
 
-With approval off, `allowImages` is the one model-chosen input that still selects
-what code runs: an empty list accepts **any existing absolute image path**, so pin it
-to the images you trust.
+`allowImages` is the one model-chosen input that still selects what code runs: an
+empty list accepts **any existing absolute image path**, so pin it to the images you
+trust.
 
 ## Settings in the Web GUI
 
-**Settings → Plugins → `dsh-apptainer-runner`** edits the same values: switches for
-the booleans, text and number fields, and an addable key/dropdown list for
-`permissions`. A save is written to the profile patch and applies to the next run
-without reloading the plugin. `permissions` values are constrained by the plugin's
-schema, so the Host refuses an unreadable one such as `"rw"` at write time rather
-than failing plugin load later.
+**Settings → Plugins → `dsh-apptainer-runner`** edits the same values: a switch for
+`allowFakeroot`, text fields, and an addable key/dropdown list for `permissions`
+whose three built-in rows stay visible and editable (their values become overrides)
+and cannot be removed. A save is written to the profile patch and applies to the
+next run without reloading the plugin.
+`permissions` values are constrained by the plugin's schema, so the Host refuses an
+unreadable one such as `"rw"` at write time rather than failing plugin load later.
 
 ## Development
 
 ```sh
 npm run setup
-npm test        # 48 tests
-DSH_APPTAINER_TEST_IMAGE=/abs/path/alpine.sif npm test   # + 5 real-container runs
+npm test        # 63 tests; the 5 container cases skip without a .sif
+DSH_APPTAINER_TEST_IMAGE=/abs/path/alpine.sif npm test   # all 63, including the real-container ones
 ```
 
 `src/index.ts` is the source; `npm run build` emits `lib/index.js` and that file is
