@@ -35,7 +35,7 @@ export type PermissionTable = Record<string, PathPermission>
 export interface Config {
   /** Absolute path to the Apptainer binary. Resolved from `PATH` when absent. */
   apptainerPath: Volatile<string | undefined>
-  /** Path-keyed mount policy. See the README for the `*`, `/home` and `/tmp` keys. */
+  /** Path-keyed bind allowlist. `*` is the fallback for unlisted host paths. */
   permissions: Volatile<Record<string, PathPermission | null> | undefined>
   /** Images a run may name. Empty allows any existing absolute image path. */
   allowImages: Volatile<string[]>
@@ -65,7 +65,7 @@ export const inject = ['tools', 'sandboxPolicy', 'subprocess']
 const WORKSPACE_MOUNT = '/work'
 
 /** Defaults, merged under `config.permissions` so a deployment states differences. */
-const DEFAULT_PERMISSIONS: PermissionTable = { '*': false, '/home': false, '/tmp': true }
+const DEFAULT_PERMISSIONS: PermissionTable = { '*': false }
 
 /** Same in-memory tail and full-stream spill budget as the bash executor. */
 const OUTPUT_TAIL_BYTES = 64_000
@@ -148,7 +148,7 @@ export function resolvePathPermission(table: PermissionTable, path: string): Pat
   let best: PathPermission | undefined
   let bestLength = -1
   for (const [key, value] of Object.entries(table)) {
-    if (key === '*' || key === '/home' || key === '/tmp') continue
+    if (key === '*') continue
     if ((path === key || path.startsWith(key.endsWith('/') ? key : `${key}/`)) && key.length > bestLength) {
       best = value
       bestLength = key.length
@@ -172,12 +172,9 @@ export function buildArgv(options: {
   args: RunArgs
 }): string[] {
   const { apptainer, image, workspaceRoot, permissions, args } = options
-  const argv = [apptainer, 'exec', '--containall', '--no-home', '--writable-tmpfs']
-  // `/home` and `/tmp` select Apptainer's own isolation flags rather than binds.
-  if (permissions['/home'] === true) argv.splice(argv.indexOf('--no-home'), 1)
-  if (permissions['/tmp'] !== true) argv.push('--no-mount', 'tmp')
-  // The one standing read-write grant, at a neutral path so the host workspace path
-  // never materializes inside the container.
+  const argv = [apptainer, 'exec', '--containall', '--writable-tmpfs']
+  // The workspace is the only implicit host mount. Every other host path,
+  // including /home, /tmp, /dev and /etc, arrives through an explicit bind.
   argv.push('--bind', `${workspaceRoot}:${WORKSPACE_MOUNT}:rw`)
   for (const bind of args.binds ?? []) {
     const target = bind.target ?? bind.source
@@ -228,7 +225,6 @@ interface RunResult {
 /** The effective bind policy reported by `apptainer_binds`. */
 export interface BindTableResult {
   fallback: PathPermission
-  isolation: { home: PathPermission; tmp: PathPermission }
   paths: Array<{ path: string; access: PathPermission }>
   query?: { path: string; access: PathPermission }
 }
@@ -502,9 +498,9 @@ export function apply(ctx: Context, config: Config) {
       name: 'apptainer_run',
       description: [
         'Run a command inside an Apptainer/Singularity image with a workspace-write-equivalent boundary.',
-        `The session workspace is mounted read-write at ${WORKSPACE_MOUNT}, which is also the default working directory.`,
-        'Every other host path must be requested through binds; the deployment permission table decides whether a source mounts at all, and mounts it read-only unless the table grants write access.',
-        'The container never sees the host home directory, /tmp or /etc, and writes outside the bound paths stay in a throwaway overlay.',
+        `The container starts with --containall; the session workspace is the only implicit host mount, read-write at ${WORKSPACE_MOUNT}, which is also the default working directory.`,
+        'Every other host path — including /home, /tmp, /dev and /etc — must be requested through binds; the deployment permission table decides whether a source mounts at all, and mounts it read-only unless the table grants write access.',
+        'Writes outside the workspace and the requested binds stay in a throwaway overlay.',
         'Use it for containerized builds and tests that the file sandbox cannot run.',
         'Call apptainer_binds to list the deployment\'s allowed bind sources and their access.',
         'Large stdout/stderr keeps a bounded tail and spills the complete stream to a file named in the result; redirect inside the command when you want a different budget.',
@@ -521,7 +517,7 @@ export function apply(ctx: Context, config: Config) {
         },
         binds: {
           type: 'array',
-          description: 'Extra host paths to mount. Whether a source mounts, and whether it is writable, comes from the deployment permission table; call apptainer_binds to list the allowed sources.',
+          description: 'Extra host paths to mount; every other host path, including /home, /tmp, /dev and /etc, must be requested here. Whether a source mounts, and whether it is writable, comes from the deployment permission table; call apptainer_binds to list the allowed sources.',
           items: {
             type: 'object',
             additionalProperties: false,
@@ -675,7 +671,7 @@ export function apply(ctx: Context, config: Config) {
     name: 'apptainer_binds',
     description: [
       'List the effective host-path permission table for apptainer_run.',
-      'It reports the `*` fallback, the `/home` and `/tmp` isolation flags, and every explicit path with its access; pass an absolute path to resolve one source through the longest matching key.',
+      'It reports the `*` fallback and every explicit host path with its access; pass an absolute path to resolve one source through the longest matching key.',
       'Call it before choosing binds: a source mounts only when the table grants it, and only the table decides read-only versus read-write.',
     ].join(' '),
     parameters: {
@@ -687,11 +683,6 @@ export function apply(ctx: Context, config: Config) {
         additionalProperties: false,
         properties: {
           fallback: accessSchema,
-          isolation: {
-            type: 'object' as const,
-            additionalProperties: false,
-            properties: { home: accessSchema, tmp: accessSchema },
-          },
           paths: {
             type: 'array' as const,
             items: {
@@ -716,8 +707,6 @@ export function apply(ctx: Context, config: Config) {
         if (result.paths.length === 0) lines.push('- (none)')
         for (const entry of result.paths) lines.push(`- ${entry.path}: ${accessText(entry.access)}`)
         lines.push(`Other paths: ${accessText(result.fallback)}`)
-        lines.push(`/home: ${accessText(result.isolation.home)} (isolation flag)`)
-        lines.push(`/tmp: ${accessText(result.isolation.tmp)} (isolation flag)`)
         if (result.query !== undefined) lines.push(`Query ${result.query.path}: ${accessText(result.query.access)}`)
         return [{ type: 'text', text: lines.join('\n') }]
       },
@@ -729,11 +718,10 @@ export function apply(ctx: Context, config: Config) {
       }
       const table = permissionsNow()
       const paths = Object.entries(table)
-        .filter(([key]) => key !== '*' && key !== '/home' && key !== '/tmp')
+        .filter(([key]) => key !== '*')
         .map(([source, access]) => ({ path: source, access }))
       return {
         fallback: table['*'] ?? false,
-        isolation: { home: table['/home'] ?? false, tmp: table['/tmp'] ?? true },
         paths,
         ...path === undefined ? {} : { query: { path, access: resolvePathPermission(table, path) } },
       }

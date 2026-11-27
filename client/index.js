@@ -41,12 +41,8 @@ window.__ModuleLoader__.load({
     /** The mount decisions a permission row offers, in dropdown order. */
     var PERMISSION_CHOICES = ['true', 'ro', 'false']
 
-    /** Built-in mount-policy rows: always shown, never removable, overridable by a same-key row. */
-    var DEFAULT_PERMISSION_ROWS = [
-      { key: '*', value: 'false' },
-      { key: '/home', value: 'false' },
-      { key: '/tmp', value: 'true' },
-    ]
+    /** The one built-in row: the fallback for every host path not listed. */
+    var DEFAULT_PERMISSION_ROWS = [{ key: '*', value: 'false' }]
 
     /** English copy. */
     var en = {
@@ -58,7 +54,7 @@ window.__ModuleLoader__.load({
       allowFakeroot: 'Allow fakeroot',
       allowFakerootOn: 'Allows the model to pass fakeroot: true.',
       allowFakerootOff: 'Does not allow the model to pass fakeroot: true.',
-      permissions: 'Path permissions',
+      permissions: 'Host path permissions',
       permissionsHintDefaultWritable: 'Default: read-write.',
       permissionsHintDefaultReadOnly: 'Default: read-only.',
       permissionsHintDefaultForbidden: 'Default: forbidden.',
@@ -68,7 +64,6 @@ window.__ModuleLoader__.load({
       permissionsHintNone: 'none',
       permissionsHintSeparator: ', ',
       permissionsHintEnd: '.',
-      permissionsHintIsolation: '`/home` and `/tmp` are isolation flags, not bind paths.',
       permissionsHintAgentTool: 'The agent can query this table with apptainer_binds.',
       permissionsKeyLabel: 'Host path',
       permissionsKeyPlaceholder: '/srv/data',
@@ -99,7 +94,7 @@ window.__ModuleLoader__.load({
       allowFakeroot: '允许 fakeroot',
       allowFakerootOn: '允许模型传入 fakeroot: true',
       allowFakerootOff: '不允许模型传入 fakeroot: true',
-      permissions: '路径权限',
+      permissions: '宿主路径权限',
       permissionsHintDefaultWritable: '默认可读写。',
       permissionsHintDefaultReadOnly: '默认只读。',
       permissionsHintDefaultForbidden: '默认禁止。',
@@ -109,7 +104,6 @@ window.__ModuleLoader__.load({
       permissionsHintNone: '无',
       permissionsHintSeparator: '，',
       permissionsHintEnd: '。',
-      permissionsHintIsolation: '`/home` 和 `/tmp` 是隔离参数，不是挂载路径。',
       permissionsHintAgentTool: 'agent 可用 apptainer_binds 查询这张表。',
       permissionsKeyLabel: '宿主路径',
       permissionsKeyPlaceholder: '/srv/data',
@@ -195,19 +189,29 @@ window.__ModuleLoader__.load({
     function settingsPermissionsField(field) {
       return {
         field,
-        format: value => value === undefined ? '' : JSON.stringify(value),
+        format: value => {
+          if (value === undefined) return ''
+          var rows = Object.keys(value).map(path => {
+            var access = value[path] === true ? true : value[path] === false ? false : 'ro'
+            return { path, access }
+          })
+          return JSON.stringify(rows)
+        },
         parse: (text) => {
           var trimmed = text.trim()
           if (trimmed === '') return { kind: 'clear' }
-          var table
-          try { table = JSON.parse(trimmed) } catch { return undefined }
-          if (typeof table !== 'object' || table === null || Array.isArray(table)) return undefined
-          var keys = Object.keys(table)
-          for (var index = 0; index < keys.length; index++) {
-            var key = keys[index]
-            var value = table[key]
-            if (key !== '*' && key.charAt(0) !== '/') return undefined
-            if (value !== true && value !== false && value !== 'ro' && value !== null) return undefined
+          var rows
+          try { rows = JSON.parse(trimmed) } catch { return undefined }
+          if (!Array.isArray(rows)) return undefined
+          var table = {}
+          for (var index = 0; index < rows.length; index++) {
+            var row = rows[index]
+            if (typeof row !== 'object' || row === null) return undefined
+            var path = row.path
+            var access = row.access
+            if (typeof path !== 'string' || (path !== '*' && path.charAt(0) !== '/')) return undefined
+            if (access !== true && access !== false && access !== 'ro' && access !== null) return undefined
+            table[path] = access
           }
           return { kind: 'set', value: table }
         },
@@ -242,12 +246,12 @@ window.__ModuleLoader__.load({
     function permissionRows(text) {
       var trimmed = text.trim()
       if (trimmed === '') return []
-      var table
-      try { table = JSON.parse(trimmed) } catch { return [] }
-      if (typeof table !== 'object' || table === null || Array.isArray(table)) return []
-      return Object.keys(table).map(key => ({
-        key,
-        value: table[key] === true ? 'true' : table[key] === false ? 'false' : 'ro',
+      var rows
+      try { rows = JSON.parse(trimmed) } catch { return [] }
+      if (!Array.isArray(rows)) return []
+      return rows.map(row => ({
+        key: typeof row.path === 'string' ? row.path : '',
+        value: row.access === true ? 'true' : row.access === false ? 'false' : 'ro',
       }))
     }
 
@@ -259,9 +263,10 @@ window.__ModuleLoader__.load({
      */
     function permissionText(rows) {
       if (rows.length === 0) return ''
-      var table = {}
-      for (var i = 0; i < rows.length; i++) table[rows[i].key] = rows[i].value === 'true' ? true : rows[i].value === 'false' ? false : 'ro'
-      return JSON.stringify(table)
+      return JSON.stringify(rows.map(row => ({
+        path: row.key,
+        access: row.value === 'true' ? true : row.value === 'false' ? false : 'ro',
+      })))
     }
 
     /**
@@ -321,7 +326,7 @@ window.__ModuleLoader__.load({
       })
     }
 
-    /** The three mount-decision options shared by every row. */
+    /** The three mount decisions every host path offers. */
     function permissionOptions(props) {
       return PERMISSION_CHOICES.map(choice => jsx('option', {
         key: choice,
@@ -330,38 +335,32 @@ window.__ModuleLoader__.load({
       }))
     }
 
-    /** True for the three built-in keys whose defaults are always listed. */
-    function isDefaultPermissionKey(key) {
-      return key === '*' || key === '/home' || key === '/tmp'
-    }
-
     /**
-     * The path permission table: the three built-in rows first (fixed keys, editable
-     * values), then the deployment's other overrides. Editing a built-in row writes
-     * an override only while its value differs from the built-in default.
+     * The path permission table: the three built-in rows first (fixed keys,
+     * editable values), then the draft rows. The draft keeps duplicate keys while
+     * they are typed; the form's save-time parse performs the final merge.
      * @param props - copy, the field's state, and the form's edit action.
      * @returns the list field.
      */
     function PermissionsField(props) {
       var state = props.state
       var entries = permissionRows(state.text)
-      var specialRows = entries.filter(entry => isDefaultPermissionKey(entry.key))
-      var userRows = entries.filter(entry => !isDefaultPermissionKey(entry.key))
       var disabled = props.disabled
       var commit = next => { props.onEdit(permissionText(next)) }
+      var builtInOf = key => DEFAULT_PERMISSION_ROWS.find(row => row.key === key)
       var valueOf = key => {
-        var found = specialRows.find(entry => entry.key === key)
-        if (found !== undefined) return found.value
-        var builtIn = DEFAULT_PERMISSION_ROWS.find(row => row.key === key)
+        for (var index = entries.length - 1; index >= 0; index--) {
+          if (entries[index].key === key) return entries[index].value
+        }
+        var builtIn = builtInOf(key)
         return builtIn === undefined ? 'false' : builtIn.value
       }
       var commitDefault = (key, value) => {
-        var builtIn = DEFAULT_PERMISSION_ROWS.find(row => row.key === key)
-        var nextSpecial = specialRows.filter(entry => entry.key !== key)
-        if (value !== builtIn.value) nextSpecial.push({ key, value })
-        commit(nextSpecial.concat(userRows))
+        var builtIn = builtInOf(key)
+        var next = entries.filter(entry => entry.key !== key)
+        if (builtIn !== undefined && value !== builtIn.value) next.push({ key, value })
+        commit(next)
       }
-      var commitUser = next => { commit(specialRows.concat(next)) }
       var controls = DEFAULT_PERMISSION_ROWS.map(row => jsxs('div', {
         key: 'default-' + row.key,
         style: ROW_STYLE,
@@ -385,7 +384,7 @@ window.__ModuleLoader__.load({
           jsx('span', { 'aria-hidden': true }),
         ],
       }))
-      userRows.forEach((row, index) => {
+      entries.forEach((row, index) => {
         controls.push(jsxs('div', {
           key: 'row-' + String(index),
           style: ROW_STYLE,
@@ -398,9 +397,9 @@ window.__ModuleLoader__.load({
               'aria-label': props.keyLabel,
               placeholder: props.keyPlaceholder,
               onChange: event => {
-                var next = userRows.slice()
+                var next = entries.slice()
                 next[index] = { key: event.target.value, value: row.value }
-                commitUser(next)
+                commit(next)
               },
             }),
             jsx('select', {
@@ -409,9 +408,9 @@ window.__ModuleLoader__.load({
               style: SELECT_STYLE,
               'aria-label': props.valueLabel,
               onChange: event => {
-                var next = userRows.slice()
+                var next = entries.slice()
                 next[index] = { key: row.key, value: event.target.value }
-                commitUser(next)
+                commit(next)
               },
               children: permissionOptions(props),
             }),
@@ -419,7 +418,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               style: ROW_ACTION_STYLE,
               disabled,
-              onClick: () => { commitUser(userRows.filter((_row, keep) => keep !== index)) },
+              onClick: () => { commit(entries.filter((_row, keep) => keep !== index)) },
               children: props.removeLabel,
             }),
           ],
@@ -430,7 +429,7 @@ window.__ModuleLoader__.load({
         type: 'button',
         style: LINK_STYLE,
         disabled,
-        onClick: () => { commitUser(userRows.concat([{ key: '', value: 'false' }])) },
+        onClick: () => { commit(entries.concat([{ key: '', value: 'false' }])) },
         children: props.addLabel,
       }))
       return jsx(FieldFrame, {
@@ -449,20 +448,19 @@ window.__ModuleLoader__.load({
 
     /**
      * Describe the effective bind policy: the fallback's access, then the paths
-     * whose access differs from it. `/home` and `/tmp` are isolation flags.
+     * whose access differs from it.
      * @param text - the staged permission table.
      * @param t - the locale reader.
      * @returns the support summary shown under the list.
      */
     function permissionSupportHint(text, t) {
       var entries = permissionRows(text)
-      var special = {}
+      var fallback = 'false'
       var userRows = []
       entries.forEach(entry => {
-        if (isDefaultPermissionKey(entry.key)) special[entry.key] = entry.value
+        if (entry.key === '*') fallback = entry.value
         else userRows.push(entry)
       })
-      var fallback = special['*'] === undefined ? 'false' : special['*']
       var defaultLabel = fallback === 'true'
         ? 'permissionsHintDefaultWritable'
         : fallback === 'ro' ? 'permissionsHintDefaultReadOnly' : 'permissionsHintDefaultForbidden'
@@ -475,7 +473,7 @@ window.__ModuleLoader__.load({
         var paths = userRows.filter(row => row.value === category[1]).map(row => row.key)
         return t(category[0]) + ' ' + (paths.length === 0 ? t('permissionsHintNone') : paths.join(', '))
       })
-      return t(defaultLabel) + ' ' + clauses.join(t('permissionsHintSeparator')) + t('permissionsHintEnd') + ' ' + t('permissionsHintIsolation') + ' ' + t('permissionsHintAgentTool')
+      return t(defaultLabel) + ' ' + clauses.join(t('permissionsHintSeparator')) + t('permissionsHintEnd') + ' ' + t('permissionsHintAgentTool')
     }
 
     /**

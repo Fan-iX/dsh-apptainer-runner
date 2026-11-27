@@ -193,30 +193,30 @@ test('the fakeroot hint follows the current switch state', () => {
   assert.ok(findAll(render(entry).tree, 'span').some(node => node.props.children === 'allowFakerootOff'))
 })
 
-test('the permission list renders the built-in rows plus one row per other override', () => {
+test('the permission list renders the built-in fallback plus the draft rows', () => {
   const [entry] = mount()
-  mounted.model.fields.permissions = { text: JSON.stringify({ '*': 'ro', '/srv/data': true }), overridden: false, invalid: false }
+  mounted.model.fields.permissions = { text: JSON.stringify([{ path: '*', access: 'ro' }, { path: '/srv/data', access: true }]), overridden: false, invalid: false }
   const tree = render(entry).tree
   const rows = findAll(tree, 'select')
-  assert.equal(rows.length, 4, 'three built-in rows plus one non-built-in override')
-  assert.deepEqual(rows.map(row => row.props.value), ['ro', 'false', 'true', 'true'])
+  assert.equal(rows.length, 3, 'the built-in fallback plus two draft rows')
+  assert.deepEqual(rows.map(row => row.props.value), ['ro', 'ro', 'true'])
   assert.ok(rows.every(row => row.props.disabled !== true), 'every value control is editable')
   const keyInputs = findAll(tree, 'input')
-  assert.deepEqual(keyInputs.map(input => input.props.value), ['*', '/home', '/tmp', '/srv/data'])
-  assert.ok(keyInputs.slice(0, 3).every(input => input.props.disabled === true && input.props.readOnly === true))
+  assert.deepEqual(keyInputs.map(input => input.props.value), ['*', '*', '/srv/data'])
+  assert.ok(keyInputs.slice(0, 1).every(input => input.props.disabled === true && input.props.readOnly === true))
   // Every dropdown offers exactly the three mount decisions the Host accepts.
   assert.deepEqual(rows[0].props.children.map(option => option.props.value), ['true', 'ro', 'false'])
 })
 
-test('the built-in permission rows are always shown, editable, and cannot be removed', () => {
+test('the built-in fallback row is always shown, editable, and cannot be removed', () => {
   const [entry] = mount()
   const tree = render(entry).tree
   const inputs = findAll(tree, 'input')
-  assert.deepEqual(inputs.slice(0, 3).map(input => input.props.value), ['*', '/home', '/tmp'])
-  assert.ok(inputs.slice(0, 3).every(input => input.props.disabled === true && input.props.readOnly === true))
+  assert.deepEqual(inputs.map(input => input.props.value), ['*'])
+  assert.ok(inputs.every(input => input.props.disabled === true && input.props.readOnly === true))
   const selects = findAll(tree, 'select')
-  assert.deepEqual(selects.slice(0, 3).map(select => select.props.value), ['false', 'false', 'true'])
-  assert.ok(selects.slice(0, 3).every(select => select.props.disabled !== true), 'built-in values are editable')
+  assert.deepEqual(selects.map(select => select.props.value), ['false'])
+  assert.ok(selects.every(select => select.props.disabled !== true), 'the fallback value is editable')
   assert.equal(findAll(tree, 'button').filter(button => button.props.children === 'permissionsRemove').length, 0)
 })
 
@@ -224,7 +224,7 @@ test('editing a built-in row writes an override and restores the default when re
   const [entry] = mount()
   const tree = render(entry).tree
   findAll(tree, 'select')[0].props.onChange({ target: { value: 'true' } })
-  assert.deepEqual(mounted.model.edits.at(-1), ['permissions', JSON.stringify({ '*': true })])
+  assert.deepEqual(mounted.model.edits.at(-1), ['permissions', JSON.stringify([{ path: '*', access: true }])])
   const next = render(entry).tree
   assert.equal(findAll(next, 'select')[0].props.value, 'true')
   findAll(next, 'select')[0].props.onChange({ target: { value: 'false' } })
@@ -239,31 +239,31 @@ test('the permission hint describes the effective policy from the * fallback', (
       .map(node => node.props.children)
       .find(value => typeof value === 'string' && value.startsWith('permissionsHintDefault'))
   }
-  const writable = hintFor(JSON.stringify({ '*': true, '/blocked': false, '/mnt/d': 'ro' }))
+  const writable = hintFor(JSON.stringify([{ path: '*', access: true }, { path: '/blocked', access: false }, { path: '/mnt/d', access: 'ro' }]))
   assert.match(writable, /permissionsHintDefaultWritable/)
   assert.match(writable, /permissionsHintForbidden .*\/blocked/)
   assert.match(writable, /permissionsHintReadOnly .*\/mnt\/d/)
-  const readOnly = hintFor(JSON.stringify({ '*': 'ro', '/srv': true, '/blocked': false }))
+  const readOnly = hintFor(JSON.stringify([{ path: '*', access: 'ro' }, { path: '/srv', access: true }, { path: '/blocked', access: false }]))
   assert.match(readOnly, /permissionsHintDefaultReadOnly/)
   assert.match(readOnly, /permissionsHintWritable .*\/srv/)
   assert.match(readOnly, /permissionsHintForbidden .*\/blocked/)
-  const forbidden = hintFor(JSON.stringify({ '*': false, '/srv': true, '/mnt/d': 'ro' }))
+  const forbidden = hintFor(JSON.stringify([{ path: '*', access: false }, { path: '/srv', access: true }, { path: '/mnt/d', access: 'ro' }]))
   assert.match(forbidden, /permissionsHintDefaultForbidden/)
   assert.match(forbidden, /permissionsHintWritable .*\/srv/)
   assert.match(forbidden, /permissionsHintReadOnly .*\/mnt\/d/)
-  assert.match(forbidden, /permissionsHintIsolation/)
+  assert.match(forbidden, /permissionsHintAgentTool/)
   const none = hintFor('')
   assert.match(none, /permissionsHintNone/)
 })
 
-test('editing a permission row stages the whole table as JSON', () => {
+test('editing a permission row stages the whole draft as rows', () => {
   const [entry] = mount()
-  mounted.model.fields.permissions = { text: JSON.stringify({ '/srv/data': false }), overridden: false, invalid: false }
+  mounted.model.fields.permissions = { text: JSON.stringify([{ path: '/srv/data', access: false }]), overridden: false, invalid: false }
   const tree = render(entry).tree
-  findAll(tree, 'select')[3].props.onChange({ target: { value: 'ro' } })
+  findAll(tree, 'select')[1].props.onChange({ target: { value: 'ro' } })
   const [field, text] = mounted.model.edits.at(-1)
   assert.equal(field, 'permissions')
-  assert.deepEqual(JSON.parse(text), { '/srv/data': 'ro' })
+  assert.deepEqual(JSON.parse(text), [{ path: '/srv/data', access: 'ro' }])
 })
 
 test('adding a permission row starts an empty key that the dropdown can set', () => {
@@ -274,17 +274,53 @@ test('adding a permission row starts an empty key that the dropdown can set', ()
   add.props.onClick()
   const [field, text] = mounted.model.edits.at(-1)
   assert.equal(field, 'permissions')
-  assert.deepEqual(JSON.parse(text), { '': false })
+  assert.deepEqual(JSON.parse(text), [{ path: '', access: false }])
 })
 
-test('removing the last permission row clears the field instead of writing {}', () => {
+test('removing the last permission row clears the field instead of writing []', () => {
   const [entry] = mount()
-  mounted.model.fields.permissions = { text: JSON.stringify({ '/srv/data': true }), overridden: false, invalid: false }
+  mounted.model.fields.permissions = { text: JSON.stringify([{ path: '/srv/data', access: true }]), overridden: false, invalid: false }
   const tree = render(entry).tree
   const remove = findAll(tree, 'button').find(button => button.props.children === 'permissionsRemove')
   assert.ok(remove !== undefined, 'the list must offer a remove control')
   remove.props.onClick()
   assert.deepEqual(mounted.model.edits.at(-1), ['permissions', ''], 'an empty draft re-inherits the defaults')
+})
+
+test('a typed key that duplicates a built-in row stays in the draft until save', () => {
+  const [entry] = mount()
+  const add = findAll(render(entry).tree, 'button').find(button => button.props.children === 'permissionsAdd')
+  add.props.onClick()
+  const withEmpty = render(entry).tree
+  const inputs = findAll(withEmpty, 'input')
+  inputs[inputs.length - 1].props.onChange({ target: { value: '/home' } })
+  const tree = render(entry).tree
+  const keys = findAll(tree, 'input').map(input => input.props.value)
+  assert.deepEqual(keys, ['*', '/home'])
+  const draft = JSON.parse(mounted.model.fields.permissions.text)
+  assert.deepEqual(draft, [{ path: '/home', access: false }])
+  const selects = findAll(tree, 'select')
+  assert.equal(selects[0].props.value, 'false', 'the fallback row stays independent')
+  const spec = mounted.model.specs.find(value => value.field === 'permissions')
+  assert.deepEqual(
+    spec.parse(JSON.stringify([{ path: '/home', access: 'ro' }, { path: '/home', access: true }])),
+    { kind: 'set', value: { '/home': true } },
+    'the final save keeps the last row for a key',
+  )
+})
+
+test('the permissions field formats rows and merges duplicates at parse time', () => {
+  const spec = mounted.model.specs.find(value => value.field === 'permissions')
+  assert.equal(
+    spec.format({ '/mnt/d': 'ro', '/tmp': 'ro' }),
+    JSON.stringify([{ path: '/mnt/d', access: 'ro' }, { path: '/tmp', access: 'ro' }]),
+  )
+  assert.deepEqual(
+    spec.parse(JSON.stringify([{ path: '/mnt/d', access: 'ro' }, { path: '/mnt/d', access: true }])),
+    { kind: 'set', value: { '/mnt/d': true } },
+  )
+  assert.deepEqual(spec.parse(''), { kind: 'clear' })
+  assert.equal(spec.parse('{"/mnt/d":"ro"}'), undefined, 'the draft is an array, not the final table')
 })
 
 test('a read-only deployment disables every control', () => {

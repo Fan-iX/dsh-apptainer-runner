@@ -47,10 +47,9 @@ test('a bare key means read-only, so read access needs no fallback restated', ()
   assert.equal(mergePermissions({})['*'], false, 'the shipped fallback mounts nothing')
 })
 
-test('the defaults hide home and keep a writable container tmpfs', () => {
-  const merged = mergePermissions({ '*': 'ro' })
-  assert.equal(merged['/home'], false)
-  assert.equal(merged['/tmp'], true)
+test('the shipped defaults are an empty allowlist behind one false fallback', () => {
+  assert.deepEqual(mergePermissions({}), { '*': false })
+  assert.deepEqual(mergePermissions({ '*': 'ro' }), { '*': 'ro' })
 })
 
 test('the fallback decides an unmentioned path', () => {
@@ -68,8 +67,9 @@ test('a shared prefix is not a match', () => {
   assert.equal(resolvePathPermission({ '*': false, '/data': true }, '/database'), false)
 })
 
-test('the container-path keys are never treated as host binds', () => {
-  assert.equal(resolvePathPermission({ '*': false, '/tmp': true }, '/tmp'), false)
+test('home and tmp are ordinary host paths', () => {
+  assert.equal(resolvePathPermission({ '*': false, '/tmp': 'ro' }, '/tmp'), 'ro')
+  assert.equal(resolvePathPermission({ '*': false, '/home': true }, '/home/fanix'), true)
 })
 
 // --- the argv, which is the boundary ----------------------------------------
@@ -80,18 +80,25 @@ test('mounts the workspace read-write at the neutral path, not its host path', (
   assert.ok(!argv.includes(`${WS}:${WS}:rw`), 'a host path would resurrect /home/<user> in the container')
 })
 
-test('hides host home and tmp by default', () => {
+test('starts isolated with the workspace as the only implicit mount', () => {
   const argv = run()
   assert.ok(argv.includes('--containall'))
-  assert.ok(argv.includes('--no-home'))
   assert.ok(argv.includes('--writable-tmpfs'))
+  assert.ok(!argv.includes('--no-home'))
   assert.ok(!argv.includes('--no-mount'))
+  assert.ok(argv.includes(`${WS}:/work:rw`))
 })
 
-test('the container-path keys switch those flags', () => {
-  const argv = run({ '/home': true, '/tmp': false })
+test('home, tmp and dev are mounted only when requested and allowed', () => {
+  const argv = run(
+    { '*': false, '/home/fanix': 'ro', '/tmp': 'ro', '/dev': 'ro' },
+    { binds: [{ source: '/home/fanix' }, { source: '/tmp' }, { source: '/dev' }] },
+  )
+  assert.ok(argv.includes('/home/fanix:/home/fanix:ro'))
+  assert.ok(argv.includes('/tmp:/tmp:ro'))
+  assert.ok(argv.includes('/dev:/dev:ro'))
   assert.ok(!argv.includes('--no-home'))
-  assert.ok(argv.includes('--no-mount'))
+  assert.ok(!argv.includes('--no-mount'))
 })
 
 test('an unmentioned bind source is not mounted', () => {
@@ -366,7 +373,6 @@ test('apptainer_binds reports the effective table and resolves a path', async ()
   assert.ok(tool !== undefined, 'the plugin must register the listing tool')
   const value = await tool.execute({ path: '/mnt/d/sub' }, { signal: undefined })
   assert.equal(value.fallback, false)
-  assert.deepEqual(value.isolation, { home: false, tmp: true })
   assert.deepEqual(value.paths, [
     { path: '/mnt/d', access: 'ro' },
     { path: '/srv', access: true },
@@ -376,7 +382,6 @@ test('apptainer_binds reports the effective table and resolves a path', async ()
   const text = tool.output.render({}, value)[0].text
   assert.match(text, /\/mnt\/d: read-only/)
   assert.match(text, /Other paths: not mounted/)
-  assert.match(text, /\/tmp: read-write \(isolation flag\)/)
 })
 
 test('apptainer_binds honors the * fallback and rejects relative queries', async () => {
@@ -657,5 +662,5 @@ test('the permissions schema rejects a mount decision the plugin cannot read', (
 
 test('a permissions override merges over the deployment defaults', () => {
   const merged = mergePermissions(new Config({ permissions: { '/srv/data': true } }).permissions.get())
-  assert.deepEqual(merged, { '*': false, '/home': false, '/tmp': true, '/srv/data': true })
+  assert.deepEqual(merged, { '*': false, '/srv/data': true })
 })

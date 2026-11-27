@@ -15,12 +15,13 @@ boundary out of its own argv.
 | --- | --- |
 | Runs | any Apptainer/Singularity image, as `apptainer exec … /bin/sh -c <command>` |
 | Gives it | the session workspace, read-write, mounted at the neutral `/work` |
-| Keeps out | host home, `/tmp` and `/etc`; writes outside the bounds land in a throwaway overlay |
+| Keeps out (by default) | host home, `/tmp`, `/dev`, `/etc` and every other host path; only `/work` and requested binds are visible |
 | Adds on request | host paths from a permission table, read-only unless the table says otherwise |
 | Configured by | profile YAML, or the plugin's page in the Web GUI |
 
-The container is built with `--containall --no-home --writable-tmpfs`, one
-read-write bind for `/work`, and whatever else `permissions` grants.
+The container is built with `--containall --writable-tmpfs`, one read-write bind for
+`/work`, and whatever else the model requests through `binds` and `permissions`
+allows.
 
 Requires Apptainer or Singularity on the host. Carries no dependencies of its own.
 
@@ -87,16 +88,18 @@ the job id and output so far, and the container keeps running for `job_output` /
 
 A bind's source is matched by its **longest** matching key, with `"*"` as the
 fallback. Values are `false` (not mounted), `"ro"`, or `true`; a key written bare
-(`/srv/data:`) means `"ro"`. Defaults are `{ "*": false, "/home": false, "/tmp":
-true }`, merged under your table, so a deployment states only its differences.
-The settings page always shows those three rows; their values are editable and an
-edit writes an override (a value equal to the built-in default removes it), and the
-rows cannot be removed.
+(`/srv/data:`) means `"ro"`. The default is `{ "*": false }`: nothing mounts until
+the table grants it. The settings page always shows the `*` fallback row; its value
+is editable and an edit writes an override. Duplicate keys stay visible while you
+type; the final merge happens when the form saves (the last row wins).
+
+`/home`, `/tmp`, `/dev` and `/etc` are ordinary host paths: they mount only when
+they appear in the table and the model requests them through `binds`. There is no
+separate home or tmp mode and no automatic host mount besides `/work`.
 
 The hint under the table describes the effective support from the `*` fallback: with
 `"*": true` it lists the forbidden and read-only exceptions, with `"*": "ro"` the
 writable and forbidden ones, and with `"*": false` the writable and read-only ones.
-`/home` and `/tmp` are isolation flags, not bind paths.
 
 ```yaml
 - id: apptainer-runner
@@ -108,10 +111,6 @@ writable and forbidden ones, and with `"*": false` the writable and read-only on
     allowImages:
       - /images/alpine.sif
 ```
-
-`/home` and `/tmp` are reserved: they select Apptainer's isolation flags rather than
-binds. `true` for `/home` omits `--no-home`; `false` or `"ro"` for `/tmp` passes
-`--no-mount tmp`.
 
 > **A read-only grant reaches the source, not the mounts nested under it.**
 > `--bind` is recursive, so a mount point *inside* a read-only source arrives with
@@ -132,18 +131,18 @@ absolute image path**, so pin it to the images you trust.
 
 ### Discovering allowed binds
 
-`apptainer_binds` returns the effective table: the `*` fallback, the `/home` and
-`/tmp` isolation flags, and every explicit path with its access. Pass `path` to
-resolve one source through the longest matching key. Call it before choosing
-`binds`; a source the table does not grant must be added by the user in the plugin
-settings.
+`apptainer_binds` returns the effective table: the `*` fallback and every explicit
+host path with its access. Pass `path` to resolve one source through the longest
+matching key. Call it before choosing `binds`; a source the table does not grant
+must be added by the user in the plugin settings.
 
 ## Settings in the Web GUI
 
 **Settings → Plugins → `dsh-apptainer-runner`** edits the same values: a switch for
 `allowFakeroot`, text fields, and an addable key/dropdown list for `permissions`
-whose three built-in rows stay visible and editable (their values become overrides)
-and cannot be removed. A save is written to the profile patch and applies to the
+whose `*` fallback row stays visible and editable (its value becomes an override)
+and cannot be removed. Duplicate keys stay visible while editing; the save merges
+them (last row wins). A save is written to the profile patch and applies to the
 next run without reloading the plugin. `apptainer_binds` reports the resulting
 effective table.
 `permissions` values are constrained by the plugin's schema, so the Host refuses an
@@ -153,8 +152,8 @@ unreadable one such as `"rw"` at write time rather than failing plugin load late
 
 ```sh
 npm run setup
-npm test        # 65 tests; the 5 container cases skip without a .sif
-DSH_APPTAINER_TEST_IMAGE=/abs/path/alpine.sif npm test   # all 65, including the real-container ones
+npm test        # 67 tests; the 5 container cases skip without a .sif
+DSH_APPTAINER_TEST_IMAGE=/abs/path/alpine.sif npm test   # all 67, including the real-container ones
 ```
 
 `src/index.ts` is the source; `npm run build` emits `lib/index.js` and that file is

@@ -1,6 +1,6 @@
 {
   "name": "dsh-apptainer-runner",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "An `apptainer_run` tool for DSH: run an Apptainer/Singularity image with a workspace-write-equivalent boundary.",
   "type": "module",
   "main": "./lib/index.js",
