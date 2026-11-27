@@ -225,6 +225,19 @@ interface RunResult {
   stderrSpillPath?: string
 }
 
+/** The effective bind policy reported by `apptainer_binds`. */
+export interface BindTableResult {
+  fallback: PathPermission
+  isolation: { home: PathPermission; tmp: PathPermission }
+  paths: Array<{ path: string; access: PathPermission }>
+  query?: { path: string; access: PathPermission }
+}
+
+/** JSON schema for one permission value: `false`, `true` or `'ro'`. */
+const accessSchema = {
+  oneOf: [{ type: 'boolean' as const }, { type: 'string' as const, const: 'ro' }],
+} as const
+
 export function apply(ctx: Context, config: Config) {
   // The mount policy is read once per call, like every other volatile field, so a
   // save on the settings page governs the next run without reloading the plugin.
@@ -493,6 +506,7 @@ export function apply(ctx: Context, config: Config) {
         'Every other host path must be requested through binds; the deployment permission table decides whether a source mounts at all, and mounts it read-only unless the table grants write access.',
         'The container never sees the host home directory, /tmp or /etc, and writes outside the bound paths stay in a throwaway overlay.',
         'Use it for containerized builds and tests that the file sandbox cannot run.',
+        'Call apptainer_binds to list the deployment\'s allowed bind sources and their access.',
         'Large stdout/stderr keeps a bounded tail and spills the complete stream to a file named in the result; redirect inside the command when you want a different budget.',
       ].join(' '),
       parameters: {
@@ -507,7 +521,7 @@ export function apply(ctx: Context, config: Config) {
         },
         binds: {
           type: 'array',
-          description: 'Extra host paths to mount. Whether a source mounts, and whether it is writable, comes from the deployment permission table.',
+          description: 'Extra host paths to mount. Whether a source mounts, and whether it is writable, comes from the deployment permission table; call apptainer_binds to list the allowed sources.',
           items: {
             type: 'object',
             additionalProperties: false,
@@ -610,7 +624,7 @@ export function apply(ctx: Context, config: Config) {
             throw new Error(`bind source must be an existing absolute path: ${JSON.stringify(bind.source)}`)
           }
           if (resolvePathPermission(permissions, bind.source) === false) {
-            throw new Error(`bind source is not permitted by this deployment's permission table: ${JSON.stringify(bind.source)}`)
+            throw new Error(`bind source is not permitted by this deployment's permission table: ${JSON.stringify(bind.source)}; call apptainer_binds to list the allowed sources`)
           }
         }
 
@@ -655,6 +669,77 @@ export function apply(ctx: Context, config: Config) {
       },
     })
   }
+
+  /** The effective permission table as the model-facing listing. */
+  const bindsTool = defineTool({
+    name: 'apptainer_binds',
+    description: [
+      'List the effective host-path permission table for apptainer_run.',
+      'It reports the `*` fallback, the `/home` and `/tmp` isolation flags, and every explicit path with its access; pass an absolute path to resolve one source through the longest matching key.',
+      'Call it before choosing binds: a source mounts only when the table grants it, and only the table decides read-only versus read-write.',
+    ].join(' '),
+    parameters: {
+      path: { type: 'string', description: 'Optional absolute host path to resolve through the permission table.' },
+    },
+    output: {
+      schema: {
+        type: 'object' as const,
+        additionalProperties: false,
+        properties: {
+          fallback: accessSchema,
+          isolation: {
+            type: 'object' as const,
+            additionalProperties: false,
+            properties: { home: accessSchema, tmp: accessSchema },
+          },
+          paths: {
+            type: 'array' as const,
+            items: {
+              type: 'object' as const,
+              additionalProperties: false,
+              properties: { path: { type: 'string' as const }, access: accessSchema },
+            },
+          },
+          query: {
+            type: 'object' as const,
+            additionalProperties: false,
+            properties: { path: { type: 'string' as const }, access: accessSchema },
+          },
+        },
+      },
+      render: (_args, value) => {
+        const result = value as BindTableResult
+        const accessText = (access: PathPermission): string => access === true
+          ? 'read-write'
+          : access === 'ro' ? 'read-only' : 'not mounted'
+        const lines = ['Bind sources (longest matching path wins):']
+        if (result.paths.length === 0) lines.push('- (none)')
+        for (const entry of result.paths) lines.push(`- ${entry.path}: ${accessText(entry.access)}`)
+        lines.push(`Other paths: ${accessText(result.fallback)}`)
+        lines.push(`/home: ${accessText(result.isolation.home)} (isolation flag)`)
+        lines.push(`/tmp: ${accessText(result.isolation.tmp)} (isolation flag)`)
+        if (result.query !== undefined) lines.push(`Query ${result.query.path}: ${accessText(result.query.access)}`)
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    async execute(args) {
+      const path = args.path
+      if (path !== undefined && !isAbsolute(path)) {
+        throw new Error('apptainer_binds: path must be an absolute host path')
+      }
+      const table = permissionsNow()
+      const paths = Object.entries(table)
+        .filter(([key]) => key !== '*' && key !== '/home' && key !== '/tmp')
+        .map(([source, access]) => ({ path: source, access }))
+      return {
+        fallback: table['*'] ?? false,
+        isolation: { home: table['/home'] ?? false, tmp: table['/tmp'] ?? true },
+        paths,
+        ...path === undefined ? {} : { query: { path, access: resolvePathPermission(table, path) } },
+      }
+    },
+  })
+  ctx.tools.register(bindsTool)
 
   // The background surface follows the registry, like the bash tool: register the
   // foreground-only variant now unless a registry is already composed, and

@@ -69,6 +69,7 @@ window.__ModuleLoader__.load({
       permissionsHintSeparator: ', ',
       permissionsHintEnd: '.',
       permissionsHintIsolation: '`/home` and `/tmp` are isolation flags, not bind paths.',
+      permissionsHintAgentTool: 'The agent can query this table with apptainer_binds.',
       permissionsKeyLabel: 'Host path',
       permissionsKeyPlaceholder: '/srv/data',
       permissionsValueLabel: 'Access',
@@ -109,6 +110,7 @@ window.__ModuleLoader__.load({
       permissionsHintSeparator: '，',
       permissionsHintEnd: '。',
       permissionsHintIsolation: '`/home` 和 `/tmp` 是隔离参数，不是挂载路径。',
+      permissionsHintAgentTool: 'agent 可用 apptainer_binds 查询这张表。',
       permissionsKeyLabel: '宿主路径',
       permissionsKeyPlaceholder: '/srv/data',
       permissionsValueLabel: '访问权限',
@@ -473,7 +475,7 @@ window.__ModuleLoader__.load({
         var paths = userRows.filter(row => row.value === category[1]).map(row => row.key)
         return t(category[0]) + ' ' + (paths.length === 0 ? t('permissionsHintNone') : paths.join(', '))
       })
-      return t(defaultLabel) + ' ' + clauses.join(t('permissionsHintSeparator')) + t('permissionsHintEnd') + ' ' + t('permissionsHintIsolation')
+      return t(defaultLabel) + ' ' + clauses.join(t('permissionsHintSeparator')) + t('permissionsHintEnd') + ' ' + t('permissionsHintIsolation') + ' ' + t('permissionsHintAgentTool')
     }
 
     /**

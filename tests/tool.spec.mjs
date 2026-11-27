@@ -348,6 +348,47 @@ const execute = async (config, args, cwd = WS, jobs) => {
   return { value: await registered.execute(args, exec) }
 }
 
+/** Register the plugin and return its `apptainer_binds` tool. */
+const bindTool = (config) => {
+  const tools = []
+  apply({
+    tools: { register: (value) => { tools.push(value) } },
+    sandboxPolicy: { resolve: () => ({ workspaceRoot: WS }) },
+    subprocess: makeSubprocess(),
+    get: () => undefined,
+    inject: () => {},
+  }, resolved(config))
+  return tools.find(tool => tool.name === 'apptainer_binds')
+}
+
+test('apptainer_binds reports the effective table and resolves a path', async () => {
+  const tool = bindTool({ permissions: { '*': false, '/mnt/d': 'ro', '/srv': true, '/blocked': false } })
+  assert.ok(tool !== undefined, 'the plugin must register the listing tool')
+  const value = await tool.execute({ path: '/mnt/d/sub' }, { signal: undefined })
+  assert.equal(value.fallback, false)
+  assert.deepEqual(value.isolation, { home: false, tmp: true })
+  assert.deepEqual(value.paths, [
+    { path: '/mnt/d', access: 'ro' },
+    { path: '/srv', access: true },
+    { path: '/blocked', access: false },
+  ])
+  assert.deepEqual(value.query, { path: '/mnt/d/sub', access: 'ro' })
+  const text = tool.output.render({}, value)[0].text
+  assert.match(text, /\/mnt\/d: read-only/)
+  assert.match(text, /Other paths: not mounted/)
+  assert.match(text, /\/tmp: read-write \(isolation flag\)/)
+})
+
+test('apptainer_binds honors the * fallback and rejects relative queries', async () => {
+  const tool = bindTool({ permissions: { '*': 'ro' } })
+  const value = await tool.execute({}, { signal: undefined })
+  assert.equal(value.fallback, 'ro')
+  assert.equal(value.query, undefined)
+  await assert.rejects(tool.execute({ path: 'relative' }, { signal: undefined }), /absolute host path/)
+  const text = tool.output.render({}, value)[0].text
+  assert.match(text, /Other paths: read-only/)
+})
+
 test('a real run reports exit 0 and satisfies the declared schema', { skip: containerSkip }, async () => {
   const { value } = await execute({ allowImages: [IMAGE] }, { image: IMAGE, command: 'echo hello' })
   assert.equal(value.exitCode, 0)
